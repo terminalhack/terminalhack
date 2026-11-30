@@ -1568,10 +1568,6 @@ def _format_play_summary(result: PlaybookRunResult, *, dry_run: bool) -> str:
     return "".join(lines)
 
 
-if __name__ == "__main__":
-    app()
-
-
 # ---------------------------------------------------------------------------
 # add-ons (``thk mcp``, ``thk board``, ``thk publish`` come from the Pro add-on)
 # ---------------------------------------------------------------------------
@@ -1585,3 +1581,9 @@ def _register_plugins() -> None:
 
 
 _register_plugins()
+
+
+# Last, so ``python -m terminalhack.cli.main`` (used in MCP client configs)
+# sees the add-on commands too.
+if __name__ == "__main__":
+    app()

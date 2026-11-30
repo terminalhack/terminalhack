@@ -53,6 +53,7 @@ def test_free_edition_has_no_pro_pages(tmp_path: Path, monkeypatch: pytest.Monke
         assert "AI 連携は Pro" in page.text and "Free" in page.text
         assert client.get("/board").status_code == 404
         assert client.get("/inventory").status_code == 200
+        assert "/publish/" not in page.text
 
 
 def test_plugin_adds_routes_nav_and_edition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
