@@ -1,0 +1,8 @@
+# Exclude sales storefront, internal scripts, and test suite from customer release ZIPs
+storefront export-ignore
+docs/sales-release.md export-ignore
+tests export-ignore
+scripts export-ignore
+.gitignore export-ignore
+.gitattributes export-ignore
+terminalhack.code-workspace export-ignore

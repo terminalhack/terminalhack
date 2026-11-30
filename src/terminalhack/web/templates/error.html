@@ -1,0 +1,35 @@
+{#
+  HTTP error page.
+
+  Rendered by the global StarletteHTTPException handler in app.py for any
+  status code that the client did not request as JSON. We deliberately
+  reuse base.html so the user keeps the left navigation and can recover
+  with a single click; a bare error page would feel like a crash.
+
+  The handler passes ``status``, ``detail``, ``title`` and ``nav=""`` so
+  no sidebar item is highlighted.
+#}{% extends "base.html" %}
+{% block content %}
+  <div class="mx-auto max-w-xl py-16 text-center">
+    <div class="text-6xl font-mono text-brand-err mb-4">{{ status }}</div>
+    <h2 class="text-xl font-semibold text-slate-100 mb-2">
+      {% if status == 404 %}
+        Page not found
+      {% elif status == 403 %}
+        Forbidden
+      {% elif status == 401 %}
+        Authentication required
+      {% else %}
+        Something went wrong
+      {% endif %}
+    </h2>
+    {% if detail %}
+      <p class="text-slate-400 text-sm mb-6">{{ detail }}</p>
+    {% endif %}
+    <a
+      href="/"
+      class="inline-block rounded-md bg-brand-accent/20 px-4 py-2 text-sm text-brand-accent hover:bg-brand-accent/30 transition-colors"
+      >Back to dashboard</a
+    >
+  </div>
+{% endblock %}

@@ -1,0 +1,223 @@
+{#
+  Sessions list page.
+
+  The full history table is intentionally a single (capped) request
+  with client-side filtering. Most operators run dozens-to-low-hundreds
+  of sessions per inventory; the cap (DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT
+  in routes/sessions.py) is sized to fit comfortably in one HTML
+  payload while still surfacing "the recent ones".
+
+  Required context (built in routes/sessions.py):
+    sessions  – list[dict] enriched via _session_view.enrich_sessions
+    limit     – int, the resolved ``?limit=`` query value
+    total     – int, the number of rows returned (== len(sessions))
+    max_limit – int, the hard server-side cap (for the "showing N" hint)
+#}{% extends "base.html" %}
+{% block content %}
+  {# --------------------------------------------------------------
+     HEADER STRIP — count + filter input
+     --------------------------------------------------------------
+     The filter input wires into the generic table-row filter in
+     app.js via ``data-filter-target`` + ``data-search`` on each row.
+     We deliberately don't add a server-side ``?q=`` param: the table
+     is bounded so a roundtrip per keystroke would be wasteful.
+  #}
+  <section class="flex flex-wrap items-end justify-between gap-3">
+    <div>
+      <h2
+        class="text-sm font-semibold uppercase tracking-wider text-slate-300"
+      >
+        All sessions
+        <span
+          class="ml-2 text-xs font-normal lowercase tracking-normal text-slate-500"
+        >
+          showing {{ total }} of last {{ limit }}
+          {% if total >= limit and limit < max_limit %}
+            ·
+            <a
+              href="?limit={{ max_limit }}"
+              class="text-brand-accent hover:underline"
+              >load up to {{ max_limit }}</a
+            >
+          {% endif %}
+        </span>
+      </h2>
+      <p class="mt-1 text-xs text-slate-500">
+        Sessions are recorded by
+        <code class="rounded bg-brand-bg px-1 py-0.5 font-mono text-slate-300"
+          >terminalhack run</code
+        >
+        and
+        <code class="rounded bg-brand-bg px-1 py-0.5 font-mono text-slate-300"
+          >terminalhack play</code
+        >. Click an ID for full detail and per-device logs.
+      </p>
+    </div>
+
+    <label class="flex items-center gap-2 text-xs text-slate-400">
+      <span>Filter</span>
+      <input
+        type="search"
+        id="sessions-filter"
+        data-filter-target="#sessions-rows"
+        data-filter-empty="#sessions-filter-empty"
+        placeholder="id, label, device, status…"
+        autocomplete="off"
+        class="w-72 rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+      />
+    </label>
+  </section>
+
+  {# --------------------------------------------------------------
+     SESSIONS TABLE
+     --------------------------------------------------------------
+     Same column shape as the dashboard's "recent sessions" card so
+     muscle memory is preserved. The status pill→colour mapping is
+     spelled out in an if-chain rather than a Jinja dict so adding a
+     new state forces an explicit decision at the point of display.
+  #}
+  <section class="mt-4">
+    <div
+      class="overflow-hidden rounded-lg border border-brand-line bg-brand-pane"
+    >
+      <table class="min-w-full divide-y divide-brand-line text-sm">
+        <thead class="bg-brand-bg/40">
+          <tr class="text-left text-xs uppercase tracking-wider text-slate-500">
+            <th class="px-4 py-2 font-medium">ID</th>
+            <th class="px-4 py-2 font-medium">Label</th>
+            <th class="px-4 py-2 font-medium">Started</th>
+            <th class="px-4 py-2 font-medium">Status</th>
+            <th class="px-4 py-2 font-medium text-right">OK / Fail</th>
+            <th class="px-4 py-2 font-medium text-right">Duration</th>
+            <th class="px-4 py-2 font-medium">Devices</th>
+            <th class="px-4 py-2 font-medium text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="sessions-rows" class="divide-y divide-brand-line/60">
+          {% if sessions %}
+            {% for s in sessions %}
+              {# data-search builds a lower-case haystack the filter
+                 walks once per keystroke. Including the status name
+                 keeps "filter by 'failed'" working out of the box. #}
+              <tr
+                class="hover:bg-brand-line/40"
+                data-search="{{ s.id|lower }} {{ s.id_short|lower }} {{ s.label|lower }} {{ s.status|lower }} {{ s.devices.head|join(' ')|lower }}"
+              >
+                <td class="px-4 py-2">
+                  <a
+                    href="/sessions/{{ s.id }}"
+                    class="font-mono text-brand-accent hover:underline"
+                    title="{{ s.id }}"
+                    >{{ s.id_short }}</a
+                  >
+                </td>
+                <td class="px-4 py-2 text-slate-200">{{ s.label }}</td>
+                <td class="px-4 py-2 font-mono text-xs text-slate-400">
+                  {{ s.started_at or "—" }}
+                </td>
+                <td class="px-4 py-2">
+                  {% if s.status == "success" %}
+                    <span class="status-pill status-pill--ok">success</span>
+                  {% elif s.status == "failed" %}
+                    <span class="status-pill status-pill--err">failed</span>
+                  {% elif s.status == "partial" %}
+                    <span class="status-pill status-pill--warn">partial</span>
+                  {% elif s.status == "running" %}
+                    <span class="status-pill status-pill--info">running</span>
+                  {% else %}
+                    <span class="status-pill status-pill--muted">
+                      {{ s.status }}
+                    </span>
+                  {% endif %}
+                </td>
+                <td class="px-4 py-2 text-right font-mono text-xs">
+                  <span class="text-brand-ok">{{ s.success_count }}</span>
+                  <span class="text-slate-500">/</span>
+                  <span class="text-brand-err">{{ s.failed_count }}</span>
+                </td>
+                <td
+                  class="px-4 py-2 text-right font-mono text-xs text-slate-400"
+                >
+                  {% if s.duration_sec %}
+                    {{ "%.1fs" | format(s.duration_sec) }}
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td class="px-4 py-2">
+                  {% if s.devices.count == 0 %}
+                    <span class="text-slate-600">—</span>
+                  {% else %}
+                    <span class="text-xs text-slate-300">
+                      {{ s.devices.head | join(", ") }}{% if s.devices.extra > 0 %}<span
+                          class="text-slate-500"
+                          >, +{{ s.devices.extra }}</span
+                        >{% endif %}
+                    </span>
+                  {% endif %}
+                </td>
+                <td class="px-4 py-2 text-right">
+                  <div class="flex justify-end gap-2">
+                    <form
+                      method="post"
+                      action="/sessions/{{ s.id }}/rerun"
+                    >
+                      <button
+                        type="submit"
+                        hx-post="/sessions/{{ s.id }}/rerun"
+                        hx-confirm="Run session {{ s.id_short }} again with the same devices and commands?"
+                        hx-disabled-elt="this"
+                        hx-swap="none"
+                        class="rounded border border-brand-accent/60 px-2.5 py-1 text-xs font-medium text-brand-accent hover:border-brand-accent hover:bg-brand-accent/10"
+                      >
+                        Run again
+                      </button>
+                    </form>
+                    <form
+                      method="post"
+                      action="/sessions/{{ s.id }}/delete"
+                    >
+                      <button
+                        type="submit"
+                        hx-post="/sessions/{{ s.id }}/delete"
+                        hx-confirm="Are you sure you want to permanently delete session {{ s.id_short }} and all its log files?"
+                        hx-disabled-elt="this"
+                        hx-swap="none"
+                        class="rounded border border-brand-err/60 px-2.5 py-1 text-xs font-medium text-brand-err hover:border-brand-err hover:bg-brand-err/10"
+                      >
+                        Delete
+                      </button>
+                    </form>
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td
+                colspan="8"
+                class="px-4 py-8 text-center text-sm text-slate-500"
+              >
+                No sessions recorded yet. Run
+                <code
+                  class="rounded bg-brand-bg px-1 py-0.5 font-mono text-slate-300"
+                  >terminalhack run</code
+                >
+                or
+                <code
+                  class="rounded bg-brand-bg px-1 py-0.5 font-mono text-slate-300"
+                  >terminalhack play</code
+                >
+                from the CLI to populate the index.
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+    {# Empty-after-filter message; toggled by app.js. #}
+    <p id="sessions-filter-empty" class="mt-2 hidden text-xs text-slate-500">
+      No sessions match the current filter.
+    </p>
+  </section>
+{% endblock %}

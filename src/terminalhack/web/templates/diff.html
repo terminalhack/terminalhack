@@ -1,0 +1,643 @@
+{#
+  Diff page — picker form (always visible) + result block (when /diff/compare
+  was hit).
+
+  Required context (built in routes/diff.py):
+    sessions          – list[dict] (catalogue: id, id_short, label, started_at,
+                        devices, commands)
+    modes             – tuple[str, ...] of the allowed mode values
+    views             – tuple[str, ...] of the allowed view values
+    default_mode      – str, the preselected mode for the form
+    default_view      – str, the preselected view for the form
+    default_context   – int, default unified-diff context
+    max_context       – int, server-side cap on context (used as input max)
+    form              – dict echoing the last submitted query (for re-edit)
+    result            – dict | None — present after a /diff/compare request
+
+  When ``result`` is present its shape is _result_to_template_payload from
+  routes/diff.py:
+    {
+      mode, view, context,
+      pairs:    list[dict] (each pre-projected with unified_lines/side_rows)
+      summary:  {devices: list[str], rows: list[{device, cells: [{text,cls}]}]}
+      slice_metadata: list[dict]
+    }
+#}{% extends "base.html" %}
+
+{% block content %}
+  {# ----------------------------------------------------------------
+     PAGE HEADER
+     ---------------------------------------------------------------- #}
+  <section>
+    <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+      Compare command output
+    </h2>
+    <p class="mt-1 text-xs text-slate-500">
+      Diff the output of one command across multiple devices in a single
+      session, or across two sessions altogether. Pick the slice, choose the
+      view, and shareable URLs preserve every parameter.
+    </p>
+  </section>
+
+  {# ----------------------------------------------------------------
+     PICKER FORM
+
+     Plain HTML <form method="get"> so URLs are shareable and the page
+     stays usable without JavaScript. Datalists give browsers free
+     autocomplete on devices and commands without us shipping a JS
+     framework just for the picker.
+     ---------------------------------------------------------------- #}
+  <section class="mt-4">
+    <form
+      method="get"
+      action="/diff/compare"
+      class="rounded-lg border border-brand-line bg-brand-pane p-4"
+    >
+      {# ---- Mode + view + context (top row) ---- #}
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <fieldset>
+          <legend class="text-xs font-medium uppercase tracking-wider text-slate-400">
+            Mode
+          </legend>
+          <div class="mt-2 flex flex-col gap-1">
+            {% for m in modes %}
+              <label class="flex items-center gap-2 text-sm text-slate-200">
+                <input
+                  type="radio"
+                  name="mode"
+                  value="{{ m }}"
+                  {% if form.mode == m %}checked{% endif %}
+                  class="h-4 w-4 border-brand-line bg-brand-bg text-brand-accent focus:ring-brand-accent"
+                />
+                <span>{{ m.replace("_", " ") }}</span>
+              </label>
+            {% endfor %}
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend class="text-xs font-medium uppercase tracking-wider text-slate-400">
+            View
+          </legend>
+          <div class="mt-2 flex flex-col gap-1">
+            {% for v in views %}
+              <label class="flex items-center gap-2 text-sm text-slate-200">
+                <input
+                  type="radio"
+                  name="view"
+                  value="{{ v }}"
+                  {% if form.view == v %}checked{% endif %}
+                  class="h-4 w-4 border-brand-line bg-brand-bg text-brand-accent focus:ring-brand-accent"
+                />
+                <span>{{ v.replace("_", " ") }}</span>
+              </label>
+            {% endfor %}
+          </div>
+        </fieldset>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+            Unified context lines
+          </span>
+          <input
+            type="number"
+            name="context"
+            min="0"
+            max="{{ max_context }}"
+            value="{{ form.context if form.context != '' else default_context }}"
+            class="w-32 rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+          />
+          <span class="text-xs text-slate-500">
+            0–{{ max_context }} (only affects the unified view)
+          </span>
+        </label>
+      </div>
+
+      {# ---- Left side (always present) ---- #}
+      <div class="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
+        <label class="flex flex-col gap-1">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+            Session
+          </span>
+          <select
+            name="session_id"
+            class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+          >
+            <option value="">-- pick a session --</option>
+            {% for s in sessions %}
+              <option
+                value="{{ s.id }}"
+                {% if form.session_id == s.id %}selected{% endif %}
+              >
+                {{ s.id_short }} · {{ s.label }}{% if s.started_at %} ({{ s.started_at }}){% endif %}
+              </option>
+            {% endfor %}
+          </select>
+          <span class="text-xs text-slate-500">
+            Same-session: this is the only session.
+            Cross-session: this is the <em>left</em> side.
+          </span>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+            Devices
+          </span>
+          {# Comma-separated text input + datalist hints. We accept either
+             one ?devices= per call (multi) OR a single comma-separated
+             value (we split client-side via the inline script below). The
+             input list is populated with every device seen across the
+             catalogue so any device autocompletes regardless of which
+             session is selected. #}
+          <input
+            type="text"
+            name="devices_csv"
+            list="diff-devices"
+            value="{{ form.devices | join(', ') }}"
+            placeholder="e.g. core1, core2 (comma separated)"
+            class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+          />
+          <span class="text-xs text-slate-500">
+            Same-session: 2+ devices.
+            Cross-session: exactly one device on this side (or leave blank to compare all common hosts).
+          </span>
+        </label>
+      </div>
+
+      {# ---- Command + base device ---- #}
+      <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+        <label class="flex flex-col gap-1 md:col-span-2">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+            Command
+          </span>
+          <input
+            type="text"
+            name="command"
+            list="diff-commands"
+            value="{{ form.command }}"
+            placeholder="exact command text, e.g. show version"
+            class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+          />
+          <span class="text-xs text-slate-500">
+            Cross-session (Bulk): leave Command blank to compare full logs. Or use <code class="rounded bg-brand-bg px-1 py-0.5 font-mono">command_seq</code> for specific commands.
+          </span>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+            command_seq (optional)
+          </span>
+          <input
+            type="number"
+            name="command_seq"
+            min="0"
+            value="{{ form.command_seq }}"
+            placeholder=""
+            class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+          />
+        </label>
+      </div>
+
+      <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+        <label class="flex flex-col gap-1">
+          <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+            Base device (same-session, optional)
+          </span>
+          <input
+            type="text"
+            name="base_device"
+            list="diff-devices"
+            value="{{ form.base_device }}"
+            placeholder="if set: fan-out from this device"
+            class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+          />
+          <span class="text-xs text-slate-500">
+            Without it we emit every unordered pair.
+          </span>
+        </label>
+      </div>
+
+      {# ---- Cross-session right side. Always rendered so the form is
+              static; the ``cross_session`` block hides itself visually
+              when same_session is picked but the data still posts. ---- #}
+      <fieldset class="mt-6 border-t border-brand-line/60 pt-4">
+        <legend class="text-xs font-medium uppercase tracking-wider text-slate-400">
+          Cross-session: right side
+        </legend>
+        <p class="mt-1 text-xs text-slate-500">
+          Only applied when mode = <code>cross_session</code>. Otherwise these
+          values are ignored.
+        </p>
+        <div class="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+              Right session
+            </span>
+            <select
+              name="right_session_id"
+              class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+            >
+              <option value="">-- pick a session --</option>
+              {% for s in sessions %}
+                <option
+                  value="{{ s.id }}"
+                  {% if form.right_session_id == s.id %}selected{% endif %}
+                >
+                  {{ s.id_short }} · {{ s.label }}{% if s.started_at %} ({{ s.started_at }}){% endif %}
+                </option>
+              {% endfor %}
+            </select>
+          </label>
+
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+              Right device (optional)
+            </span>
+            <input
+              type="text"
+              name="right_device"
+              list="diff-devices"
+              value="{{ form.right_device }}"
+              placeholder="leave blank to compare all common hosts"
+              class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+            />
+          </label>
+        </div>
+        <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+          <label class="flex flex-col gap-1 md:col-span-2">
+            <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+              Right command (optional)
+            </span>
+            <input
+              type="text"
+              name="right_command"
+              list="diff-commands"
+              value="{{ form.right_command }}"
+              placeholder=""
+              class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+            />
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-xs font-medium uppercase tracking-wider text-slate-400">
+              Right command_seq (optional)
+            </span>
+            <input
+              type="number"
+              name="right_command_seq"
+              min="0"
+              value="{{ form.right_command_seq }}"
+              class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+            />
+          </label>
+        </div>
+      </fieldset>
+
+      <div class="mt-4 rounded-md border border-brand-line bg-brand-bg/60 px-3 py-2 text-xs text-slate-400">
+        <p class="font-medium text-slate-300">Quick usage</p>
+        <ul class="mt-1 list-disc space-y-1 pl-5">
+          <li>
+            Same-session: choose one session, enter 2+ comma-separated devices,
+            and fill Command with the exact command text such as
+            <code class="rounded bg-brand-pane px-1 py-0.5 font-mono">show version</code>.
+          </li>
+          <li>
+            Leave <code class="rounded bg-brand-pane px-1 py-0.5 font-mono">command_seq</code>
+            blank unless the same command appears multiple times in the same session.
+          </li>
+          <li>
+            Cross-session (Bulk): choose left and right sessions, and leave Device and Command blank. It automatically compares all common hosts by comparing their entire log files at once.
+          </li>
+          <li>
+            Cross-session (Single): choose left and right sessions/devices, then use
+            Command for the left side and Right command only when the command
+            text differs on the right side.
+          </li>
+        </ul>
+      </div>
+
+      <div class="mt-6 flex items-center justify-end gap-3">
+        <a
+          href="/diff"
+          class="rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-300 hover:border-slate-500"
+          >Reset</a
+        >
+        <button
+          type="submit"
+          class="rounded-md border border-brand-accent bg-brand-accent/10 px-4 py-1.5 text-sm font-medium text-brand-accent hover:bg-brand-accent/20"
+        >
+          Compare
+        </button>
+      </div>
+
+      {# Datalists feed into <input list="..."> autocomplete. Generated
+         once across the entire catalogue so any session's devices and
+         commands suggest correctly. #}
+      <datalist id="diff-devices">
+        {% set seen_devices = [] %}
+        {% for s in sessions %}
+          {% for d in s.devices %}
+            {% if d not in seen_devices %}
+              <option value="{{ d }}"></option>
+              {% if seen_devices.append(d) %}{% endif %}
+            {% endif %}
+          {% endfor %}
+        {% endfor %}
+      </datalist>
+      <datalist id="diff-commands">
+        {% set seen_commands = [] %}
+        {% for s in sessions %}
+          {% for c in s.commands %}
+            {% if c not in seen_commands %}
+              <option value="{{ c }}"></option>
+              {% if seen_commands.append(c) %}{% endif %}
+            {% endif %}
+          {% endfor %}
+        {% endfor %}
+      </datalist>
+    </form>
+  </section>
+
+  {# ----------------------------------------------------------------
+     RESULT BLOCK
+     Only rendered after /diff/compare. The route layer guarantees
+     ``result`` is None on the bare /diff landing page so the picker
+     loads quickly without large pair payloads.
+     ---------------------------------------------------------------- #}
+  {% if result %}
+    <section id="result-section" class="diff-result mt-8 space-y-6">
+      {% if result.error %}
+        <div class="rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-200">
+          <div class="flex items-center gap-2 font-medium text-red-400">
+            <svg class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+              <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clip-rule="evenodd" />
+            </svg>
+            <span>Comparison Error</span>
+          </div>
+          <p class="mt-2 text-xs text-red-300/90 font-mono">{{ result.error }}</p>
+        </div>
+      {% else %}
+        {# ---- Result header ---- #}
+        <div class="rounded-lg border border-brand-line bg-brand-pane p-4">
+          <h3 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+          Result
+        </h3>
+        <dl class="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-xs text-slate-400 md:grid-cols-4">
+          <div>
+            <dt class="text-slate-500">Mode</dt>
+            <dd class="font-mono text-slate-200">{{ result.mode }}</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">View</dt>
+            <dd class="font-mono text-slate-200">{{ result.view }}</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">Context</dt>
+            <dd class="font-mono text-slate-200">{{ result.context }}</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">Pairs</dt>
+            <dd class="font-mono text-slate-200">{{ result.pairs|length }}</dd>
+          </div>
+        </dl>
+
+        {# Per-slice metadata so the operator sees the source of each
+           side (timing, truncation, errors) without scrolling through
+           the slice itself. #}
+        {% if result.slice_metadata %}
+          <div class="mt-4 overflow-x-auto">
+            <table class="thk">
+              <thead>
+                <tr>
+                  <th>Session</th>
+                  <th>Device</th>
+                  <th>Seq</th>
+                  <th>Command</th>
+                  <th class="text-right">Lines</th>
+                  <th class="text-right">Duration</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for m in result.slice_metadata %}
+                  <tr>
+                    <td class="font-mono text-xs">{{ m.session_id[:8] }}</td>
+                    <td>{{ m.device }}</td>
+                    <td class="font-mono text-xs">{{ m.seq }}</td>
+                    <td class="font-mono text-xs">{{ m.command }}</td>
+                    <td class="text-right font-mono text-xs">{{ m.line_count }}</td>
+                    <td class="text-right font-mono text-xs">
+                      {% if m.duration_seconds is not none %}
+                        {{ "%.2fs" | format(m.duration_seconds) }}
+                      {% else %}—{% endif %}
+                    </td>
+                    <td class="text-xs">
+                      {% if m.error %}
+                        <span class="text-brand-err">error: {{ m.error }}</span>
+                      {% elif m.truncated %}
+                        <span class="text-brand-warn">truncated</span>
+                      {% else %}
+                        <span class="text-brand-ok">ok</span>
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endif %}
+      </div>
+
+      {# ---- Summary view ---- #}
+      {% if result.view == "summary" %}
+        <div class="rounded-lg border border-brand-line bg-brand-pane p-4">
+          <h4 class="text-sm font-semibold text-slate-200">
+            Similarity matrix
+            <span class="ml-2 text-xs font-normal text-slate-500">
+              higher = more identical
+            </span>
+          </h4>
+          {% if result.summary.devices %}
+            <div class="mt-3 overflow-x-auto">
+              <table class="thk">
+                <thead>
+                  <tr>
+                    <th>device</th>
+                    {% for d in result.summary.devices %}
+                      <th class="text-right">{{ d }}</th>
+                    {% endfor %}
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in result.summary.rows %}
+                    <tr>
+                      <td class="font-medium text-slate-200">{{ row.device }}</td>
+                      {% for cell in row.cells %}
+                        <td class="text-right font-mono text-xs {{ cell.cls }}">
+                          {{ cell.text }}
+                        </td>
+                      {% endfor %}
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          {% else %}
+            <p class="mt-3 text-xs text-slate-500">No pairs to summarise.</p>
+          {% endif %}
+        </div>
+      {% endif %}
+
+      {# ---- Per-pair sections (unified or side-by-side) ---- #}
+      {% if result.view in ("unified", "side_by_side") %}
+        {% for p in result.pairs %}
+          <article class="rounded-lg border border-brand-line bg-brand-pane">
+            <header
+              class="flex flex-wrap items-center justify-between gap-2 border-b border-brand-line/60 px-4 py-3"
+            >
+              <div class="text-sm">
+                <span class="text-slate-400">{{ p.left_device }}</span>
+                <span class="mx-2 text-slate-600">vs</span>
+                <span class="text-slate-400">{{ p.right_device }}</span>
+              </div>
+              <div class="flex items-center gap-3 text-xs">
+                <span class="font-mono text-slate-500">seq={{ p.seq }}</span>
+                <span class="font-mono text-slate-300">{{ p.command }}</span>
+                {% if p.identical %}
+                  <span class="status-pill status-pill--ok">identical</span>
+                {% elif p.similarity >= 0.95 %}
+                  <span class="status-pill status-pill--warn">
+                    {{ p.similarity_pct }}
+                  </span>
+                {% else %}
+                  <span class="status-pill status-pill--err">
+                    {{ p.similarity_pct }}
+                  </span>
+                {% endif %}
+              </div>
+            </header>
+
+            <div class="px-4 py-3">
+              {% if p.identical %}
+                <p class="text-sm text-slate-500 italic">
+                  outputs are identical
+                </p>
+              {% elif result.view == "unified" %}
+                <pre class="term">{%- for line in p.unified_lines -%}<span class="{{ line.cls }}">{{ line.text }}</span>{%- endfor -%}</pre>
+              {% elif result.view == "side_by_side" %}
+                <div class="overflow-x-auto">
+                  <table class="thk w-full table-fixed">
+                    <thead>
+                      <tr>
+                        <th class="w-12 text-right">L#</th>
+                        <th class="w-1/2">{{ p.left_device }}</th>
+                        <th class="w-12 text-right">R#</th>
+                        <th class="w-1/2">{{ p.right_device }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {% for row in p.side_rows %}
+                        <tr class="diff-row-{{ row.kind }}">
+                          <td class="text-right font-mono text-xs text-slate-500">
+                            {{ row.left_no if row.left_no is not none else "" }}
+                          </td>
+                          <td class="font-mono text-xs whitespace-pre-wrap break-words">{{ row.left }}</td>
+                          <td class="text-right font-mono text-xs text-slate-500">
+                            {{ row.right_no if row.right_no is not none else "" }}
+                          </td>
+                          <td class="font-mono text-xs whitespace-pre-wrap break-words">{{ row.right }}</td>
+                        </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+
+        {% if not result.pairs %}
+          <p class="rounded-lg border border-brand-line bg-brand-pane p-4 text-sm text-slate-500">
+            No diff pairs were produced for the requested input.
+          </p>
+        {% endif %}
+      {% endif %}
+      {% endif %}
+    </section>
+  {% endif %}
+
+  {# ----------------------------------------------------------------
+     FORM HELPERS
+
+     Tiny inline script:
+       1. Splits the comma-separated ``devices_csv`` field into multiple
+          ``devices=`` query params before submission. This is purely an
+          ergonomics upgrade — shorter, cleaner URLs (``?devices=A&devices=B``
+          rather than ``?devices_csv=A%2CB``) which copy-paste better.
+       2. Toggles the "cross-session right side" fieldset's visual
+          dimming based on the selected mode (purely cosmetic — the
+          server still receives the values, ignored when mode is
+          same_session).
+
+     The script is fail-soft: if disabled, the form submits the raw
+     ``devices_csv`` value and the route's CSV-fallback parser handles
+     it transparently. Automation callers (curl, scripts) can therefore
+     pick whichever form they prefer:
+        ?devices=A&devices=B&devices=C
+        ?devices_csv=A,B,C
+     Both produce the same comparison.
+     ---------------------------------------------------------------- #}
+  <script>
+    (function () {
+      const form = document.querySelector("form[action='/diff/compare']");
+      if (!form) return;
+      form.addEventListener("submit", function (event) {
+        const csvField = form.querySelector("input[name='devices_csv']");
+        if (!csvField) return;
+        const raw = csvField.value || "";
+        const parts = raw
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+        // Drop the CSV input so it does not leak into the query
+        // string, then inject one hidden ``devices`` field per part.
+        csvField.disabled = true;
+        for (const dev of parts) {
+          const hidden = document.createElement("input");
+          hidden.type = "hidden";
+          hidden.name = "devices";
+          hidden.value = dev;
+          form.appendChild(hidden);
+        }
+      });
+
+      // Cosmetic dim of the cross-session block when same_session is
+      // selected. The fieldset stays in the DOM and submits its values
+      // (the server ignores them in same_session mode).
+      const xsBlock = form.querySelector("fieldset legend");
+      if (!xsBlock) return;
+      const fieldset = xsBlock.parentElement;
+      function syncDim() {
+        const mode = (form.querySelector("input[name='mode']:checked") || {})
+          .value;
+        if (mode === "cross_session") {
+          fieldset.style.opacity = "1";
+        } else {
+          fieldset.style.opacity = "0.55";
+        }
+      }
+      form.querySelectorAll("input[name='mode']").forEach((el) =>
+        el.addEventListener("change", syncDim)
+      );
+      syncDim();
+
+      {% if result and not result.error %}
+      const resultSec = document.getElementById("result-section");
+      if (resultSec) {
+        setTimeout(() => {
+          resultSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 100);
+      }
+      {% endif %}
+    })();
+  </script>
+{% endblock %}

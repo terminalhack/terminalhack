@@ -1,0 +1,39 @@
+# Local Multi-Vendor Demo Lab Inventory (Cisco IOS + Linux + FortiGate)
+# Connects to the emulated SSH devices started by `scripts/demo_ssh_lab.py`.
+
+defaults:
+  username: admin
+  device_type: cisco_ios
+  auth:
+    use_agent: false
+    password: demo
+
+groups:
+  cisco-routers:
+    devices:
+      - name: cisco-r1
+        host: 127.0.0.1
+        port: 2221
+        device_type: cisco_ios
+        tags: [prod, router, cisco]
+      - name: cisco-r2
+        host: 127.0.0.1
+        port: 2222
+        device_type: cisco_ios
+        tags: [prod, router, cisco]
+
+  linux-servers:
+    devices:
+      - name: linux-srv1
+        host: 127.0.0.1
+        port: 2223
+        device_type: linux
+        tags: [prod, server, linux]
+
+  fortigate-firewalls:
+    devices:
+      - name: fortigate-fw1
+        host: 127.0.0.1
+        port: 2224
+        device_type: cisco_ios
+        tags: [prod, firewall, fortigate]

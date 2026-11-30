@@ -1,0 +1,188 @@
+{#
+  Tester result fragment.
+
+  Rendered on its own when HTMX swaps the result panel, AND
+  re-included inline by guardrails.html when ``tester_result`` is
+  passed at first page load (currently never, but the include path
+  exists so a future "?command=..." deep-link can light it up
+  without changing the route).
+
+  The template is a fragment — it does NOT extend base.html — because
+  the HTMX target replaces only ``#tester-result``'s inner HTML.
+
+  Required context:
+    tester_result: {
+      command:       str   – echo of the input
+      device_type:   str   – echo, "" when unknown
+      match_count:   int
+      severity:      "block" | "confirm" | "warn" | "none"
+      matches: [
+        {
+          guardrail: { name, description, pattern, device_types,
+                       severity, applies_to_all,
+                       confirm_message_preview },
+          command:          str  – echo
+          span:             [start, end]
+          matched_fragment: str  – pre-sliced for highlighting
+          groups:           list[str]
+        }, ...
+      ]
+    }
+
+  Severity colour mapping is duplicated from guardrails.html on
+  purpose: this fragment must render correctly when included via
+  HTMX (no parent macro scope) and the mapping is small. If a third
+  caller appears, lift it into a shared macros file.
+#}
+{% macro severity_pill(sev) -%}
+  {%- set css = {
+        'block':   'err',
+        'confirm': 'warn',
+        'warn':    'info',
+        'none':    'ok',
+      }.get(sev, 'muted') -%}
+  <span class="status-pill status-pill--{{ css }}">{{ sev }}</span>
+{%- endmacro %}
+
+{# --------------------------------------------------------------
+   VERDICT BANNER
+   Border-left colour echoes the severity for a quick at-a-glance
+   read; the pill carries the textual label for screen-reader users.
+   -------------------------------------------------------------- #}
+{% set _border = {
+     'block':   'border-l-rose-500',
+     'confirm': 'border-l-amber-400',
+     'warn':    'border-l-sky-400',
+     'none':    'border-l-emerald-500',
+   }.get(tester_result.severity, 'border-l-slate-500') %}
+
+<div
+  class="rounded-lg border border-brand-line border-l-4 {{ _border }} bg-brand-pane p-4"
+>
+  <div class="flex flex-wrap items-center gap-3">
+    {{ severity_pill(tester_result.severity) }}
+    <div class="text-sm text-slate-200">
+      {% if tester_result.severity == 'none' %}
+        No guardrail would fire.
+      {% else %}
+        {{ tester_result.match_count }}
+        rule{{ "" if tester_result.match_count == 1 else "s" }}
+        would fire — strictest severity:
+        <strong class="text-slate-100">{{ tester_result.severity }}</strong>.
+      {% endif %}
+    </div>
+  </div>
+
+  {# Echo the inputs so the result is self-contained — useful when
+     someone copies the fragment into a chat thread or a bug report.
+     The device-type fallback "(unknown)" matches the form's empty
+     option label so the round-trip reads consistently. #}
+  <div class="mt-3 grid gap-2 text-xs sm:grid-cols-[auto_1fr]">
+    <div class="text-slate-500 sm:text-right">Command</div>
+    <code
+      class="break-all font-mono text-slate-200"
+    >{{ tester_result.command }}</code>
+    <div class="text-slate-500 sm:text-right">Device type</div>
+    <div class="text-slate-300">
+      {% if tester_result.device_type %}
+        <code class="font-mono">{{ tester_result.device_type }}</code>
+      {% else %}
+        <em class="text-slate-500">(unknown — only wildcard rules evaluated)</em>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+{# --------------------------------------------------------------
+   MATCHES LIST
+   Skipped entirely when no rule fires — the verdict banner above
+   already says "no guardrail would fire" so a follow-up empty list
+   would be redundant noise.
+   -------------------------------------------------------------- #}
+{% if tester_result.matches %}
+  <div class="mt-3 space-y-3">
+    {% for m in tester_result.matches %}
+      {# Pre-slice the command for highlighting. Jinja's slicing is
+         identical to Python's, and Jinja autoescapes by default, so
+         the three text segments get HTML-escaped while only the
+         literal ``<mark>`` markup we add is rendered as HTML. #}
+      {% set cmd = m.command %}
+      {% set s = m.span[0] %}
+      {% set e = m.span[1] %}
+
+      <div
+        class="rounded-lg border border-brand-line bg-brand-pane p-4"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            {{ severity_pill(m.guardrail.severity) }}
+            <span class="font-mono text-sm text-slate-100">
+              {{ m.guardrail.name }}
+            </span>
+          </div>
+          <div class="text-xs text-slate-500">
+            span&nbsp;[{{ s }}, {{ e }})
+          </div>
+        </div>
+
+        {# Description sits right under the header so the operator
+           sees the *why* before the regex details. #}
+        <p class="mt-2 text-sm text-slate-300">
+          {{ m.guardrail.description }}
+        </p>
+
+        {# Highlighted command. Using <mark> (semantic) styled with
+           Tailwind's amber palette — distinct from any link colour
+           and visible on the dark background. #}
+        <div
+          class="mt-2 overflow-x-auto rounded bg-brand-bg px-3 py-2 font-mono text-xs text-slate-200"
+        >{{- cmd[:s] -}}<mark class="rounded bg-amber-400/30 px-0.5 text-amber-100">{{- cmd[s:e] -}}</mark>{{- cmd[e:] -}}</div>
+
+        {# Capture groups, when the regex used them. Most built-in
+           rules have no groups; surfaced here for custom rules
+           that might use them. #}
+        {% if m.groups %}
+          <div class="mt-2 text-xs">
+            <div class="text-slate-500">Capture groups</div>
+            <ul class="mt-1 ml-4 list-disc space-y-0.5 font-mono text-slate-300">
+              {% for g in m.groups %}
+                <li>{{ g if g is not none else "(none)" }}</li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% endif %}
+
+        {# Confirmation prompt preview — shown only for confirm-
+           severity rules, since that's the severity that actually
+           triggers an interactive prompt at run time. We use the
+           preview baked in by ``_project_guardrail`` so the angle-
+           bracket placeholders make it clear it's a template, not
+           a literal message. #}
+        {% if m.guardrail.severity == 'confirm' %}
+          <div
+            class="mt-2 rounded border border-amber-400/30 bg-amber-400/5 px-3 py-2 text-xs text-amber-200"
+          >
+            <span class="font-semibold uppercase tracking-wider">
+              Prompt at run time:
+            </span>
+            <span class="ml-1 italic">
+              {{ m.guardrail.confirm_message_preview }}
+            </span>
+          </div>
+        {% endif %}
+
+        {# Rule scope — small, last, since it's secondary context. #}
+        <div class="mt-2 text-xs text-slate-500">
+          Scope:
+          {% if m.guardrail.applies_to_all %}
+            <em class="text-slate-400">all device types</em>
+          {% else %}
+            {% for dt in m.guardrail.device_types %}
+              <code class="font-mono text-slate-400">{{ dt }}</code>{% if not loop.last %}, {% endif %}
+            {% endfor %}
+          {% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% endif %}

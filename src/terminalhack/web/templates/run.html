@@ -1,0 +1,498 @@
+{#
+  Run launcher — selector + commands → background execution.
+
+  This is the only mutating HTML view in Phase 2. It accepts a
+  selector string (the same DSL the CLI uses), a list of commands,
+  and a few execution knobs; on submit it spawns the engine in a
+  background task and redirects to ``/run/{sid}`` for the live view.
+
+  Required context (built in routes/run.py::_render_index):
+    inventory     – {device_count, group_count, tag_count,
+                     groups, tags, device_preview,
+                     device_preview_truncated, inventory_path}
+    form          – {selector, commands_raw, commands, label,
+                     concurrency, stop_on_error}
+    flash         – None or {level: "ok"|"err", message: str}
+    recent        – list of session summaries (newest-first), each:
+                    {session_id, label, devices, commands, started_wall,
+                     is_running, status, error, result}
+    concurrency_min / concurrency_max / concurrency_default – int
+    command_max_len   – int (per-command character cap)
+    max_commands      – int (commands-per-run cap)
+    label_max_len     – int
+
+  HTMX strategy
+  -------------
+  Same as the Credentials page: ``hx-target="body" hx-swap="outerHTML"``.
+  On success the server returns an empty 200 with ``HX-Redirect:
+  /run/{sid}`` and HTMX swaps the whole tab to the live page. On
+  validation failure the server re-renders this page in place with the
+  ``flash`` slot set and the ``form`` context echoing the operator's
+  inputs. With JS off the same form posts as a plain ``<form
+  method="post">``; the server uses 303 See Other on success so an
+  accidental refresh on the live page won't re-submit.
+
+  Inventory sidebar
+  -----------------
+  Groups, tags, and the first ~20 device names are rendered as chips
+  with ``data-insert-selector``. The tiny inline script at the bottom
+  of this template appends the chip's selector token to the input
+  field (deduped, space-separated) so an operator can target a
+  device or group with a click instead of typing the prefix manually.
+  This is the only client-side enhancement on this page; everything
+  else is server-rendered.
+#}{% extends "base.html" %}
+
+{#
+  Local helper: map a session-summary status to an existing
+  ``status-pill`` class. The five values come from
+  ``_summarize_session`` (success / failed / partial / running /
+  cancelled). A future status forces an obvious decision here
+  rather than a silent ``muted`` fallback.
+#}
+{% macro run_status_pill(status) -%}
+  {% if status == "success" -%}
+    <span class="status-pill status-pill--ok">success</span>
+  {%- elif status == "failed" -%}
+    <span class="status-pill status-pill--err">failed</span>
+  {%- elif status == "partial" -%}
+    <span class="status-pill status-pill--warn">partial</span>
+  {%- elif status == "running" -%}
+    <span class="status-pill status-pill--info">running</span>
+  {%- elif status == "cancelled" -%}
+    <span class="status-pill status-pill--warn">cancelled</span>
+  {%- else -%}
+    <span class="status-pill status-pill--muted">{{ status }}</span>
+  {%- endif %}
+{%- endmacro %}
+
+{% block content %}
+  {# --------------------------------------------------------------
+     FLASH BANNER — green on success, red on failure. Only the POST
+     re-render path sets ``flash``; the initial GET leaves it None.
+     -------------------------------------------------------------- #}
+  {% if flash %}
+    {%- set flash_css = 'ok' if flash.level == 'ok' else 'err' -%}
+    <div
+      role="status"
+      class="mb-4 rounded-lg border px-4 py-3 text-sm
+             {% if flash_css == 'ok' %}
+               border-brand-ok/30 bg-brand-ok/10 text-brand-ok
+             {% else %}
+               border-brand-err/30 bg-brand-err/10 text-brand-err
+             {% endif %}"
+    >
+      {{ flash.message }}
+    </div>
+  {% endif %}
+
+  {# --------------------------------------------------------------
+     PAGE HEADER — short pitch + link out to the persistent log.
+     The Run page only knows about in-memory sessions; pointing at
+     /sessions makes the relationship explicit so an operator who
+     restarted the server isn't confused by the empty recent-runs
+     panel.
+     -------------------------------------------------------------- #}
+  <section class="flex items-baseline justify-between">
+    <div>
+      <h1 class="text-lg font-semibold text-slate-100">Run</h1>
+      <p class="mt-1 text-xs text-slate-500">
+        Stream commands to one or more devices and watch them execute
+        live. Equivalent to
+        <code class="rounded bg-brand-bg px-1 py-0.5 font-mono text-slate-300"
+          >terminalhack run</code
+        >
+        on the CLI; the persistent log lives in
+        <a href="/sessions" class="text-brand-accent hover:underline">Sessions</a>.
+      </p>
+    </div>
+  </section>
+
+  {# --------------------------------------------------------------
+     MAIN GRID — form on the left (lg: 2/3), inventory + recents
+     sidebar on the right (lg: 1/3). Stacks on smaller screens so a
+     half-width browser window stays usable.
+     -------------------------------------------------------------- #}
+  <div class="mt-6 grid gap-6 lg:grid-cols-[2fr_1fr]">
+    {# ============================================================
+       LEFT COLUMN — launch form + selector cheatsheet
+       ============================================================ #}
+    <section aria-label="Launch form">
+      <form
+        hx-post="/run/start"
+        hx-target="body"
+        hx-swap="outerHTML"
+        hx-indicator="#run-start-spinner"
+        action="/run/start"
+        method="post"
+        autocomplete="off"
+        class="space-y-4 rounded-lg border border-brand-line bg-brand-pane p-4"
+      >
+        {# ---- Selector --------------------------------------------------- #}
+        <label class="flex flex-col gap-1 text-xs text-slate-400">
+          <span class="flex items-baseline justify-between">
+            <span>Devices (selector)</span>
+            <span class="text-[10px] text-slate-600">
+              names, <code class="font-mono">g:</code>group,
+              <code class="font-mono">t:</code>tag, or <code class="font-mono">*</code>
+            </span>
+          </span>
+          {# A single line of text rather than a multiline picker.
+             The DSL is short by design; rendering the live device
+             count below the field would mean shipping an inventory
+             search index to the browser, which the sidebar already
+             provides via click-to-insert chips. #}
+          <input
+            id="run-selector"
+            type="text"
+            name="selector"
+            required
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="e.g. g:edge or rtr-01 rtr-02 t:lab"
+            value="{{ form.selector }}"
+            class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+          />
+        </label>
+
+        {# ---- Commands --------------------------------------------------- #}
+        <label class="flex flex-col gap-1 text-xs text-slate-400">
+          <span class="flex items-baseline justify-between">
+            <span>Commands (one per line)</span>
+            <span class="text-[10px] text-slate-600">
+              up to {{ max_commands }} lines · {{ command_max_len }} chars each ·
+              <code class="font-mono">#</code>-prefixed lines are skipped
+            </span>
+          </span>
+          <textarea
+            name="commands"
+            required
+            rows="8"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="show version&#10;show running-config | include hostname"
+            class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+          >{{ form.commands_raw }}</textarea>
+        </label>
+
+        {# ---- Label + concurrency + stop_on_error --------------------- #}
+        <div class="grid gap-3 sm:grid-cols-[2fr_1fr_auto] sm:items-end">
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>
+              Label
+              <span class="ml-1 text-[10px] text-slate-600">(optional)</span>
+            </span>
+            <input
+              type="text"
+              name="label"
+              maxlength="{{ label_max_len }}"
+              spellcheck="false"
+              placeholder="ad-hoc check before window"
+              value="{{ form.label }}"
+              class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+            />
+          </label>
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>Max concurrency</span>
+            <input
+              type="number"
+              name="max_concurrency"
+              min="{{ concurrency_min }}"
+              max="{{ concurrency_max }}"
+              step="1"
+              value="{{ form.concurrency }}"
+              class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 font-mono text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+            />
+          </label>
+          <label
+            class="flex items-center gap-2 rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-xs text-slate-300"
+            title="Skip remaining devices on the first failure"
+          >
+            <input
+              type="checkbox"
+              name="stop_on_error"
+              value="on"
+              {% if form.stop_on_error %}checked{% endif %}
+              class="h-4 w-4 rounded border-brand-line bg-brand-bg text-brand-accent focus:ring-brand-accent"
+            />
+            <span>Stop on first error</span>
+          </label>
+        </div>
+
+        {# ---- Submit ----------------------------------------------------- #}
+        <div class="flex items-center justify-between">
+          <p class="text-[10px] text-slate-600">
+            Cancellable from the live page · captured to
+            <a href="/sessions" class="text-brand-accent hover:underline">Sessions</a>
+          </p>
+          <button
+            type="submit"
+            class="rounded-md bg-brand-accent px-4 py-2 text-sm font-semibold text-brand-bg hover:bg-brand-accent/90 focus:outline-none focus:ring-2 focus:ring-brand-accent/50"
+          >
+            Start run
+            <span
+              id="run-start-spinner"
+              class="htmx-indicator ml-1 inline-block animate-pulse"
+              >…</span
+            >
+          </button>
+        </div>
+      </form>
+
+      {# --------------------------------------------------------------
+         SELECTOR CHEATSHEET — same syntax that ``select_devices``
+         enforces server-side. Rendered as a static help block (no
+         JS) so it stays useful even if the page is loaded with a
+         broken inventory or zero devices.
+         -------------------------------------------------------------- #}
+      <details
+        class="mt-4 rounded-lg border border-brand-line bg-brand-pane/60 px-4 py-3 text-xs text-slate-400 open:bg-brand-pane"
+      >
+        <summary
+          class="cursor-pointer text-slate-300 hover:text-brand-accent select-none"
+        >
+          Selector cheatsheet
+        </summary>
+        <ul class="mt-3 space-y-1.5 font-mono">
+          <li>
+            <span class="text-slate-200">rtr-01</span>
+            <span class="text-slate-600">— a single device by name</span>
+          </li>
+          <li>
+            <span class="text-slate-200">rtr-01 rtr-02</span>
+            <span class="text-slate-600">— space-separated for multiple</span>
+          </li>
+          <li>
+            <span class="text-slate-200">g:edge</span>
+            <span class="text-slate-600">— every device in group <code>edge</code></span>
+          </li>
+          <li>
+            <span class="text-slate-200">t:lab</span>
+            <span class="text-slate-600">— every device tagged <code>lab</code></span>
+          </li>
+          <li>
+            <span class="text-slate-200">*</span>
+            <span class="text-slate-600">— every device in the inventory</span>
+          </li>
+          <li>
+            <span class="text-slate-200">g:edge !rtr-99</span>
+            <span class="text-slate-600">— a group minus one device</span>
+          </li>
+        </ul>
+      </details>
+    </section>
+
+    {# ============================================================
+       RIGHT COLUMN — inventory snapshot + recent runs
+       ============================================================ #}
+    <aside aria-label="Inventory and recent runs" class="space-y-6">
+      {# ---- Inventory snapshot --------------------------------------- #}
+      <section
+        class="rounded-lg border border-brand-line bg-brand-pane p-4"
+      >
+        <div class="flex items-baseline justify-between">
+          <h2
+            class="text-sm font-semibold uppercase tracking-wider text-slate-300"
+          >
+            Inventory
+          </h2>
+          <a
+            href="/inventory"
+            class="text-xs text-brand-accent hover:underline"
+            >Open →</a
+          >
+        </div>
+
+        <dl class="mt-3 grid grid-cols-3 gap-2 text-center">
+          <div class="rounded border border-brand-line bg-brand-bg px-2 py-2">
+            <dt class="text-[10px] uppercase tracking-wider text-slate-500">
+              Devices
+            </dt>
+            <dd class="mt-0.5 text-lg font-semibold text-slate-100">
+              {{ inventory.device_count }}
+            </dd>
+          </div>
+          <div class="rounded border border-brand-line bg-brand-bg px-2 py-2">
+            <dt class="text-[10px] uppercase tracking-wider text-slate-500">
+              Groups
+            </dt>
+            <dd class="mt-0.5 text-lg font-semibold text-slate-100">
+              {{ inventory.group_count }}
+            </dd>
+          </div>
+          <div class="rounded border border-brand-line bg-brand-bg px-2 py-2">
+            <dt class="text-[10px] uppercase tracking-wider text-slate-500">
+              Tags
+            </dt>
+            <dd class="mt-0.5 text-lg font-semibold text-slate-100">
+              {{ inventory.tag_count }}
+            </dd>
+          </div>
+        </dl>
+
+        <p
+          class="mt-2 truncate text-[10px] text-slate-600"
+          title="{{ inventory.inventory_path }}"
+        >
+          source: <span class="font-mono">{{ inventory.inventory_path }}</span>
+        </p>
+
+        {# ---- Group chips (insert g:NAME) ---------------------------- #}
+        {% if inventory.groups %}
+          <div class="mt-4">
+            <h3 class="text-[10px] uppercase tracking-wider text-slate-500">
+              Groups
+            </h3>
+            <div class="mt-1 flex flex-wrap gap-1">
+              {% for g in inventory.groups %}
+                <button
+                  type="button"
+                  data-insert-selector="g:{{ g }}"
+                  title="Insert g:{{ g }} into the selector"
+                  class="rounded border border-brand-line bg-brand-bg px-2 py-0.5 font-mono text-xs text-slate-300 hover:border-brand-accent hover:text-brand-accent"
+                >g:{{ g }}</button>
+              {% endfor %}
+            </div>
+          </div>
+        {% endif %}
+
+        {# ---- Tag chips (insert t:NAME) ----------------------------- #}
+        {% if inventory.tags %}
+          <div class="mt-4">
+            <h3 class="text-[10px] uppercase tracking-wider text-slate-500">
+              Tags
+            </h3>
+            <div class="mt-1 flex flex-wrap gap-1">
+              {% for t in inventory.tags %}
+                <button
+                  type="button"
+                  data-insert-selector="t:{{ t }}"
+                  title="Insert t:{{ t }} into the selector"
+                  class="rounded border border-brand-line bg-brand-bg px-2 py-0.5 font-mono text-xs text-slate-300 hover:border-brand-accent hover:text-brand-accent"
+                >t:{{ t }}</button>
+              {% endfor %}
+            </div>
+          </div>
+        {% endif %}
+
+        {# ---- Device preview (insert NAME) -------------------------- #}
+        {% if inventory.device_preview %}
+          <div class="mt-4">
+            <h3 class="text-[10px] uppercase tracking-wider text-slate-500">
+              Devices
+              {% if inventory.device_preview_truncated %}
+                <span class="font-normal text-slate-600">(first few)</span>
+              {% endif %}
+            </h3>
+            <div class="mt-1 flex flex-wrap gap-1">
+              {% for d in inventory.device_preview %}
+                <button
+                  type="button"
+                  data-insert-selector="{{ d }}"
+                  title="Insert {{ d }} into the selector"
+                  class="rounded border border-brand-line bg-brand-bg px-2 py-0.5 font-mono text-xs text-slate-300 hover:border-brand-accent hover:text-brand-accent"
+                >{{ d }}</button>
+              {% endfor %}
+            </div>
+            {% if inventory.device_preview_truncated %}
+              <p class="mt-1 text-[10px] text-slate-600">
+                Use <code class="font-mono">g:</code>/<code class="font-mono">t:</code>
+                or wildcards for the rest.
+              </p>
+            {% endif %}
+          </div>
+        {% endif %}
+      </section>
+
+      {# ---- Recent runs --------------------------------------------- #}
+      <section
+        class="rounded-lg border border-brand-line bg-brand-pane p-4"
+      >
+        <div class="flex items-baseline justify-between">
+          <h2
+            class="text-sm font-semibold uppercase tracking-wider text-slate-300"
+          >
+            Recent runs
+          </h2>
+          <span class="text-[10px] text-slate-600">in-memory</span>
+        </div>
+
+        {% if recent %}
+          <ul class="mt-3 space-y-2">
+            {% for r in recent %}
+              <li>
+                <a
+                  href="/run/{{ r.session_id }}"
+                  class="block rounded border border-brand-line bg-brand-bg px-3 py-2 hover:border-brand-accent"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="truncate text-sm text-slate-200">
+                      {{ r.label or "(unlabelled)" }}
+                    </span>
+                    {{ run_status_pill(r.status) }}
+                  </div>
+                  <div class="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                    <span class="font-mono">{% if r.started_wall_str %}{{ r.started_wall_str }} ({% endif %}{{ r.session_id[:8] }}{% if r.started_wall_str %}){% endif %}</span>
+                    <span>
+                      {{ r.devices | length }} device{% if r.devices | length != 1 %}s{% endif %}
+                      ·
+                      {{ r.commands | length }} cmd{% if r.commands | length != 1 %}s{% endif %}
+                    </span>
+                  </div>
+                </a>
+              </li>
+            {% endfor %}
+          </ul>
+          <p class="mt-3 text-[10px] text-slate-600">
+            Cleared on server restart. The persistent log lives in
+            <a href="/sessions" class="text-brand-accent hover:underline">Sessions</a>.
+          </p>
+        {% else %}
+          <p class="mt-3 text-xs text-slate-500">
+            No runs since this server started. Submit the form to launch
+            one — it'll appear here and on the
+            <a href="/sessions" class="text-brand-accent hover:underline">Sessions</a>
+            page.
+          </p>
+        {% endif %}
+      </section>
+    </aside>
+  </div>
+{% endblock %}
+
+{# --------------------------------------------------------------
+   PAGE-SCOPED JS — chip click-to-insert.
+   --------------------------------------------------------------
+   Every element with ``data-insert-selector`` appends its value
+   to the selector input as a space-separated token, deduped so
+   double-clicking a chip is a no-op. The selector field also
+   gains focus, so the operator can keep typing without reaching
+   for the mouse again.
+
+   This is the only JS this page ships; the rest of the form
+   (validation, submission, redirect) goes through HTMX + the
+   server.
+   -------------------------------------------------------------- #}
+{% block extra_scripts %}
+  <script>
+    (function () {
+      "use strict";
+      var input = document.getElementById("run-selector");
+      if (!input) return;
+      document.addEventListener("click", function (event) {
+        var btn = event.target.closest("[data-insert-selector]");
+        if (!btn) return;
+        event.preventDefault();
+        var token = btn.dataset.insertSelector || "";
+        if (!token) return;
+        var current = input.value.trim();
+        var tokens = current ? current.split(/\s+/) : [];
+        if (tokens.indexOf(token) === -1) {
+          tokens.push(token);
+          input.value = tokens.join(" ");
+        }
+        input.focus();
+      });
+    })();
+  </script>
+{% endblock %}

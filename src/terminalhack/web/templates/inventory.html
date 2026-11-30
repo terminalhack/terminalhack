@@ -1,0 +1,237 @@
+{#
+  Inventory overview page.
+
+  Surfaces every device and group from the loaded YAML, plus a quick
+  filter box that hides non-matching rows on the client. Filtering is
+  intentionally client-side: the inventory is bounded (typically tens
+  to a few hundred devices), so a roundtrip to the server per keystroke
+  would be wasteful and flicker the UI.
+
+  Required context (built in routes/inventory.py):
+    stats   – {device_count, group_count, tag_count, inventory_path}
+    devices – list of dicts (see _device_to_dict)
+    groups  – list of dicts (see _group_to_dict)
+    tags    – sorted list[str]
+#}{% extends "base.html" %}
+{% block content %}
+  {% if flash %}
+    {%- set flash_css = 'ok' if flash.level == 'ok' else 'err' -%}
+    <div
+      role="status"
+      class="mb-4 rounded-lg border px-4 py-3 text-sm
+             {% if flash_css == 'ok' %}
+               border-brand-ok/30 bg-brand-ok/10 text-brand-ok
+             {% else %}
+               border-brand-err/30 bg-brand-err/10 text-brand-err
+             {% endif %}"
+    >
+      {{ flash.message }}
+    </div>
+  {% endif %}
+
+  {# --------------------------------------------------------------
+     SUMMARY STRIP
+     -------------------------------------------------------------- #}
+  <section class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-4 py-3">
+      <div class="text-xs uppercase tracking-wider text-slate-500">Devices</div>
+      <div class="mt-1 text-2xl font-semibold text-slate-100">
+        {{ stats.device_count }}
+      </div>
+    </div>
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-4 py-3">
+      <div class="text-xs uppercase tracking-wider text-slate-500">Groups</div>
+      <div class="mt-1 text-2xl font-semibold text-slate-100">
+        {{ stats.group_count }}
+      </div>
+    </div>
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-4 py-3">
+      <div class="text-xs uppercase tracking-wider text-slate-500">Tags</div>
+      <div class="mt-1 text-2xl font-semibold text-slate-100">
+        {{ stats.tag_count }}
+      </div>
+    </div>
+  </section>
+
+  <div class="mt-2 flex flex-wrap items-center justify-between gap-3">
+    <p class="text-xs text-slate-500">
+      Source:
+      <span class="font-mono text-slate-400">{{ stats.inventory_path }}</span>
+    </p>
+    <a
+      href="/inventory/edit"
+      class="rounded-md border border-brand-line bg-brand-pane px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-brand-accent hover:text-brand-accent"
+    >
+      Edit inventory
+    </a>
+  </div>
+
+  {# --------------------------------------------------------------
+     FILTER + DEVICE TABLE
+     -------------------------------------------------------------- #}
+  <section class="mt-6">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+        Devices
+      </h2>
+      <label class="flex items-center gap-2 text-xs text-slate-400">
+        <span>Filter</span>
+        <input
+          type="search"
+          id="inventory-filter"
+          data-filter-target="#inventory-devices"
+          data-filter-empty="#inventory-filter-empty"
+          placeholder="name, host, tag, group…"
+          autocomplete="off"
+          class="w-64 rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+        />
+      </label>
+    </div>
+
+    <div
+      class="mt-3 overflow-hidden rounded-lg border border-brand-line bg-brand-pane"
+    >
+      <table class="min-w-full divide-y divide-brand-line text-sm">
+        <thead class="bg-brand-bg/40">
+          <tr class="text-left text-xs uppercase tracking-wider text-slate-500">
+            <th class="px-4 py-2 font-medium">Name</th>
+            <th class="px-4 py-2 font-medium">Host</th>
+            <th class="px-4 py-2 font-medium">Type</th>
+            <th class="px-4 py-2 font-medium">Username</th>
+            <th class="px-4 py-2 font-medium">Tags</th>
+            <th class="px-4 py-2 font-medium">Groups</th>
+          </tr>
+        </thead>
+        <tbody
+          id="inventory-devices"
+          class="divide-y divide-brand-line/60"
+        >
+          {% if devices %}
+            {% for d in devices %}
+              {# data-search lets the client-side filter match against a
+                 single concatenated lower-case haystack instead of
+                 walking the DOM every keystroke. #}
+              <tr
+                class="hover:bg-brand-line/40"
+                data-search="{{ d.name|lower }} {{ d.host|lower }} {{ (d.username or '')|lower }} {{ d.device_type|lower }} {{ d.tags|join(' ')|lower }} {{ d.groups|join(' ')|lower }}"
+              >
+                <td class="px-4 py-2">
+                  <a
+                    href="/inventory/{{ d.name }}"
+                    class="font-mono text-brand-accent hover:underline"
+                    >{{ d.name }}</a
+                  >
+                </td>
+                <td class="px-4 py-2 font-mono text-slate-300">
+                  {{ d.host }}{% if d.port != 22 %}:{{ d.port }}{% endif %}
+                </td>
+                <td class="px-4 py-2 text-slate-300">{{ d.device_type }}</td>
+                <td class="px-4 py-2 font-mono text-slate-400">
+                  {{ d.username or "—" }}
+                </td>
+                <td class="px-4 py-2">
+                  {% if d.tags %}
+                    <div class="flex flex-wrap gap-1">
+                      {% for tag in d.tags %}
+                        <span
+                          class="rounded bg-brand-bg px-2 py-0.5 text-xs text-slate-300"
+                          >{{ tag }}</span
+                        >
+                      {% endfor %}
+                    </div>
+                  {% else %}
+                    <span class="text-slate-600">—</span>
+                  {% endif %}
+                </td>
+                <td class="px-4 py-2">
+                  {% if d.groups %}
+                    <span class="text-xs text-slate-400">
+                      {{ d.groups|join(", ") }}
+                    </span>
+                  {% else %}
+                    <span class="text-slate-600">—</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td
+                colspan="6"
+                class="px-4 py-8 text-center text-sm text-slate-500"
+              >
+                No devices in the loaded inventory.
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+    {# Empty-after-filter message; toggled by app.js. #}
+    <p
+      id="inventory-filter-empty"
+      class="mt-2 hidden text-xs text-slate-500"
+    >
+      No devices match the current filter.
+    </p>
+  </section>
+
+  {# --------------------------------------------------------------
+     GROUPS
+     -------------------------------------------------------------- #}
+  <section class="mt-8">
+    <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+      Groups
+    </h2>
+    {% if groups %}
+      <div class="mt-3 grid gap-3 md:grid-cols-2">
+        {% for g in groups %}
+          <div
+            class="rounded-lg border border-brand-line bg-brand-pane px-4 py-3"
+          >
+            <div class="flex items-center justify-between">
+              <div class="font-mono text-sm text-slate-100">{{ g.name }}</div>
+              <div class="text-xs text-slate-500">
+                {{ g.device_count }} device{{ "" if g.device_count == 1 else "s" }}
+              </div>
+            </div>
+            {% if g.device_names %}
+              <div class="mt-2 flex flex-wrap gap-1">
+                {% for name in g.device_names %}
+                  <a
+                    href="/inventory/{{ name }}"
+                    class="rounded bg-brand-bg px-2 py-0.5 text-xs font-mono text-slate-300 hover:text-brand-accent"
+                    >{{ name }}</a
+                  >
+                {% endfor %}
+              </div>
+            {% else %}
+              <div class="mt-2 text-xs text-slate-600">empty</div>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="mt-3 text-sm text-slate-500">No groups defined.</p>
+    {% endif %}
+  </section>
+
+  {# --------------------------------------------------------------
+     TAGS
+     -------------------------------------------------------------- #}
+  {% if tags %}
+    <section class="mt-8">
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+        Tags
+      </h2>
+      <div class="mt-3 flex flex-wrap gap-1">
+        {% for tag in tags %}
+          <span
+            class="rounded bg-brand-pane px-2 py-1 text-xs text-slate-300 border border-brand-line"
+            >{{ tag }}</span
+          >
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
+{% endblock %}

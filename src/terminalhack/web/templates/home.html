@@ -1,0 +1,292 @@
+{#
+  Landing dashboard.
+
+  Three sections, top to bottom:
+
+  1. Server status strip — version, bind, auth mode, inventory path.
+     Operators glance at this to confirm "yes, the GUI I'm looking at
+     is talking to the right inventory file on the right port".
+  2. Inventory snapshot — same three counts as the Inventory page,
+     but each card deep-links into the relevant view.
+  3. Recent sessions — table sourced from the SQLite session index,
+     with a derived status pill so success/failure reads at a glance.
+
+  Required context (built in routes/home.py):
+    server         – {version, bind_host, bind_port, auth_required, inventory_path}
+    inventory      – {device_count, group_count, tag_count, tags, inventory_path}
+    sessions       – list[dict] (see _enrich_sessions)
+    session_limit  – int — how many sessions the row count is capped at
+#}{% extends "base.html" %}
+{% block content %}
+  {# --------------------------------------------------------------
+     SERVER STATUS STRIP
+     --------------------------------------------------------------
+     One row of small "key: value" tiles. We deliberately use a
+     light card style (smaller text, more breathing room) so this
+     band reads as ambient context rather than primary content.
+  #}
+  <section
+    class="grid grid-cols-2 gap-3 sm:grid-cols-4"
+    aria-label="Server status"
+  >
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-3 py-2.5">
+      <div class="text-[10px] uppercase tracking-wider text-slate-500">
+        Version
+      </div>
+      <div class="mt-0.5 font-mono text-sm text-slate-100">
+        v{{ server.version }}
+      </div>
+    </div>
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-3 py-2.5">
+      <div class="text-[10px] uppercase tracking-wider text-slate-500">Bind</div>
+      <div class="mt-0.5 font-mono text-sm text-slate-100">
+        {{ server.bind_host }}:{{ server.bind_port }}
+      </div>
+    </div>
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-3 py-2.5">
+      <div class="text-[10px] uppercase tracking-wider text-slate-500">Auth</div>
+      <div class="mt-0.5 text-sm">
+        {% if server.auth_required %}
+          <span class="status-pill status-pill--info">Token</span>
+        {% else %}
+          <span class="status-pill status-pill--muted">Loopback</span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-3 py-2.5">
+      <div class="text-[10px] uppercase tracking-wider text-slate-500">
+        Inventory
+      </div>
+      <div
+        class="mt-0.5 truncate font-mono text-sm text-slate-100"
+        title="{{ server.inventory_path }}"
+      >
+        {{ server.inventory_path | basename }}
+      </div>
+    </div>
+  </section>
+
+  {# --------------------------------------------------------------
+     INVENTORY SNAPSHOT
+     --------------------------------------------------------------
+     Same numbers as the Inventory page, presented as click-throughs
+     so the Dashboard becomes a real entry point and not just a
+     read-only summary.
+  #}
+  <section class="mt-8" aria-label="Inventory snapshot">
+    <div class="flex items-baseline justify-between">
+      <h2
+        class="text-sm font-semibold uppercase tracking-wider text-slate-300"
+      >
+        Inventory
+      </h2>
+      <a
+        href="/inventory"
+        class="text-xs text-brand-accent hover:underline"
+        >Open inventory →</a
+      >
+    </div>
+
+    <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <a
+        href="/inventory"
+        class="block rounded-lg border border-brand-line bg-brand-pane px-4 py-3 hover:border-brand-accent"
+      >
+        <div class="text-xs uppercase tracking-wider text-slate-500">Devices</div>
+        <div class="mt-1 text-2xl font-semibold text-slate-100">
+          {{ inventory.device_count }}
+        </div>
+      </a>
+      <a
+        href="/inventory"
+        class="block rounded-lg border border-brand-line bg-brand-pane px-4 py-3 hover:border-brand-accent"
+      >
+        <div class="text-xs uppercase tracking-wider text-slate-500">Groups</div>
+        <div class="mt-1 text-2xl font-semibold text-slate-100">
+          {{ inventory.group_count }}
+        </div>
+      </a>
+      <a
+        href="/inventory"
+        class="block rounded-lg border border-brand-line bg-brand-pane px-4 py-3 hover:border-brand-accent"
+      >
+        <div class="text-xs uppercase tracking-wider text-slate-500">Tags</div>
+        <div class="mt-1 text-2xl font-semibold text-slate-100">
+          {{ inventory.tag_count }}
+        </div>
+      </a>
+    </div>
+
+    {% if inventory.device_count == 0 %}
+      <p class="mt-3 text-xs text-slate-500">
+        No devices loaded yet. Point the server at an inventory file
+        with
+        <code class="rounded bg-brand-bg px-1 py-0.5 font-mono text-slate-300"
+          >terminalhack web --inventory PATH</code
+        >.
+      </p>
+    {% elif inventory.tags %}
+      <div class="mt-3 flex flex-wrap gap-1">
+        {% for tag in inventory.tags %}
+          <span
+            class="rounded border border-brand-line bg-brand-pane px-2 py-0.5 text-xs text-slate-300"
+            >{{ tag }}</span
+          >
+        {% endfor %}
+      </div>
+    {% endif %}
+  </section>
+
+  {# --------------------------------------------------------------
+     RECENT SESSIONS
+     --------------------------------------------------------------
+     Limit is server-side; if the cap was reached the heading hints
+     that the dedicated /sessions page has the full history.
+  #}
+  <section class="mt-8" aria-label="Recent sessions">
+    <div class="flex items-baseline justify-between">
+      <h2
+        class="text-sm font-semibold uppercase tracking-wider text-slate-300"
+      >
+        Recent sessions
+        <span class="ml-2 text-xs font-normal lowercase tracking-normal text-slate-500">
+          last {{ session_limit }}
+        </span>
+      </h2>
+      <a
+        href="/sessions"
+        class="text-xs text-brand-accent hover:underline"
+        >Open sessions →</a
+      >
+    </div>
+
+    <div
+      class="mt-3 overflow-hidden rounded-lg border border-brand-line bg-brand-pane"
+    >
+      <table class="min-w-full divide-y divide-brand-line text-sm">
+        <thead class="bg-brand-bg/40">
+          <tr class="text-left text-xs uppercase tracking-wider text-slate-500">
+            <th class="px-4 py-2 font-medium">ID</th>
+            <th class="px-4 py-2 font-medium">Label</th>
+            <th class="px-4 py-2 font-medium">Started</th>
+            <th class="px-4 py-2 font-medium">Status</th>
+            <th class="px-4 py-2 font-medium text-right">OK / Fail</th>
+            <th class="px-4 py-2 font-medium text-right">Duration</th>
+            <th class="px-4 py-2 font-medium">Devices</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-brand-line/60">
+          {% if sessions %}
+            {% for s in sessions %}
+              <tr class="hover:bg-brand-line/40">
+                <td class="px-4 py-2">
+                  <a
+                    href="/sessions/{{ s.id }}"
+                    class="font-mono text-brand-accent hover:underline"
+                    title="{{ s.id }}"
+                    >{{ s.id_short }}</a
+                  >
+                </td>
+                <td class="px-4 py-2 text-slate-200">{{ s.label }}</td>
+                <td class="px-4 py-2 font-mono text-xs text-slate-400">
+                  {{ s.started_at or "—" }}
+                </td>
+                <td class="px-4 py-2">
+                  {# Map the four derived statuses to the four pill flavours.
+                     Kept as an inline if-chain rather than a Jinja dict so
+                     a future status (eg "cancelled") forces an obvious
+                     decision at the point of display. #}
+                  {% if s.status == "success" %}
+                    <span class="status-pill status-pill--ok">success</span>
+                  {% elif s.status == "failed" %}
+                    <span class="status-pill status-pill--err">failed</span>
+                  {% elif s.status == "partial" %}
+                    <span class="status-pill status-pill--warn">partial</span>
+                  {% elif s.status == "running" %}
+                    <span class="status-pill status-pill--info">running</span>
+                  {% else %}
+                    <span class="status-pill status-pill--muted">
+                      {{ s.status }}
+                    </span>
+                  {% endif %}
+                </td>
+                <td class="px-4 py-2 text-right font-mono text-xs">
+                  <span class="text-brand-ok">{{ s.success_count }}</span>
+                  <span class="text-slate-500">/</span>
+                  <span class="text-brand-err">{{ s.failed_count }}</span>
+                </td>
+                <td class="px-4 py-2 text-right font-mono text-xs text-slate-400">
+                  {% if s.duration_sec %}
+                    {{ "%.1fs" | format(s.duration_sec) }}
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td class="px-4 py-2">
+                  {% if s.devices.count == 0 %}
+                    <span class="text-slate-600">—</span>
+                  {% else %}
+                    <span class="text-xs text-slate-300">
+                      {{ s.devices.head | join(", ") }}{%
+                        if s.devices.extra > 0
+                      %}<span class="text-slate-500"
+                        >, +{{ s.devices.extra }}</span
+                      >{% endif %}
+                    </span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td
+                colspan="7"
+                class="px-4 py-8 text-center text-sm text-slate-500"
+              >
+                No sessions recorded yet. Run
+                <code
+                  class="rounded bg-brand-bg px-1 py-0.5 font-mono text-slate-300"
+                  >terminalhack run</code
+                >
+                or
+                <code
+                  class="rounded bg-brand-bg px-1 py-0.5 font-mono text-slate-300"
+                  >terminalhack play</code
+                >
+                from the CLI to populate the index.
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {# --------------------------------------------------------------
+     QUICK ACTIONS
+     --------------------------------------------------------------
+     Mirrors the left-pane navigation but in a content-area card grid,
+     so an operator who hasn't memorised the icons still has obvious
+     entry points. Matches the order of the sidebar for muscle memory.
+  #}
+  <section class="mt-8" aria-label="Quick actions">
+    <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+      Quick actions
+    </h2>
+    <div class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {%- macro action_card(href, label, hint) -%}
+        <a
+          href="{{ href }}"
+          class="block rounded-lg border border-brand-line bg-brand-pane px-4 py-3 hover:border-brand-accent"
+        >
+          <div class="text-sm font-medium text-slate-100">{{ label }}</div>
+          <div class="mt-1 text-xs text-slate-400">{{ hint }}</div>
+        </a>
+      {%- endmacro -%}
+      {{ action_card("/inventory", "Browse inventory", "Devices, groups, tags") }}
+      {{ action_card("/sessions", "View sessions", "Recent runs and logs") }}
+      {{ action_card("/diff", "Compare outputs", "Diff between devices or runs") }}
+      {{ action_card("/guardrails", "Guardrails", "Built-in rules and tester") }}
+    </div>
+  </section>
+{% endblock %}

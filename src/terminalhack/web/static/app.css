@@ -1,0 +1,409 @@
+/* terminalhack — small custom additions on top of Tailwind via CDN.
+ *
+ * Why this file exists
+ * --------------------
+ * Tailwind covers ~95% of the styling we need, but a few things are
+ * either awkward with utility classes (the active-nav highlight that
+ * keys off ``<body data-nav>``) or genuinely custom (terminal-style
+ * pre blocks, table density, scrollbar tweaks). Keeping them here in
+ * a tiny stylesheet means we don't have to reach for ``@apply`` or
+ * a build step.
+ *
+ * Conventions
+ * -----------
+ * * No CSS variables for theming colours: those live in the Tailwind
+ *   config block in base.html so utility classes like ``text-brand-ok``
+ *   stay the source of truth.
+ * * No class names that overlap with utility-class collisions; each
+ *   selector is scoped to a unique attribute or class prefix so
+ *   future Tailwind updates can't change behaviour silently.
+ */
+
+/* ---------------------------------------------------------------------
+ * Active nav highlight
+ *
+ * ``base.html`` sets ``<body data-nav="...">`` with the page slug, and
+ * each ``<a>`` in the sidebar carries ``data-nav-link="..."`` with its
+ * own slug. The CSS rule below matches the link whose slug equals the
+ * body's, so we don't have to render the active state into the markup
+ * conditionally for every page.
+ * ------------------------------------------------------------------ */
+body[data-nav="home"]        a[data-nav-link="home"],
+body[data-nav="inventory"]   a[data-nav-link="inventory"],
+body[data-nav="run"]         a[data-nav-link="run"],
+body[data-nav="sessions"]    a[data-nav-link="sessions"],
+body[data-nav="diff"]        a[data-nav-link="diff"],
+body[data-nav="guardrails"]  a[data-nav-link="guardrails"],
+body[data-nav="credentials"] a[data-nav-link="credentials"] {
+  background-color: rgb(31 36 46); /* brand-line */
+  color: rgb(125 211 252);          /* brand-accent */
+}
+
+body[data-nav="home"]        a[data-nav-link="home"]        > span:first-child,
+body[data-nav="inventory"]   a[data-nav-link="inventory"]   > span:first-child,
+body[data-nav="run"]         a[data-nav-link="run"]         > span:first-child,
+body[data-nav="sessions"]    a[data-nav-link="sessions"]    > span:first-child,
+body[data-nav="diff"]        a[data-nav-link="diff"]        > span:first-child,
+body[data-nav="guardrails"]  a[data-nav-link="guardrails"]  > span:first-child,
+body[data-nav="credentials"] a[data-nav-link="credentials"] > span:first-child {
+  color: rgb(125 211 252); /* brand-accent */
+}
+
+/* ---------------------------------------------------------------------
+ * Terminal-style pre blocks for command output, log tails, and diff
+ * panes. We stop short of a full xterm.js until Phase 2; this gets us
+ * 80% of the way there for static output.
+ * ------------------------------------------------------------------ */
+.term {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgb(226 232 240);          /* slate-200 */
+  background-color: rgb(11 13 18);  /* brand-bg */
+  border: 1px solid rgb(31 36 46);  /* brand-line */
+  border-radius: 6px;
+  padding: 12px 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+
+/* ---------------------------------------------------------------------
+ * Diff colouring: classes added by routes/diff.py to each line. We use
+ * background tints rather than text colour so syntax-highlighted code
+ * (when we add it) stays readable.
+ *
+ * Three families:
+ *   .diff-add / .diff-del / .diff-ctx    — unified-diff line tints
+ *   .diff-header                          — unified diff "@@" / "---" / "+++"
+ *   .diff-row-* / .diff-cell-*            — side-by-side and summary tables
+ * ------------------------------------------------------------------ */
+.diff-add { background-color: rgba(52, 211, 153, 0.12); }  /* brand-ok @ 12% */
+.diff-del { background-color: rgba(248, 113, 113, 0.12); } /* brand-err @ 12% */
+.diff-ctx { color: rgb(148 163 184); }                     /* slate-400 */
+.diff-header {
+  color: rgb(125 211 252);                                  /* brand-accent */
+  font-weight: 500;
+}
+
+/* Side-by-side row tints (one rule per opcode kind). Background is
+ * applied to the entire <tr> so both cells line up visually even when
+ * one side is empty (insert/delete). */
+.diff-row-equal td   { color: rgb(226 232 240); }           /* slate-200 */
+.diff-row-replace td { background-color: rgba(251, 191, 36, 0.10); } /* warn @ 10% */
+.diff-row-insert td  { background-color: rgba(52, 211, 153, 0.10); } /* ok @ 10% */
+.diff-row-delete td  { background-color: rgba(248, 113, 113, 0.10); } /* err @ 10% */
+
+.diff-result .term {
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 8px;
+}
+
+.diff-result .term span {
+  display: block;
+  line-height: 1;
+  margin: 0;
+  padding: 0;
+}
+
+.diff-result table.thk th,
+.diff-result table.thk td {
+  padding: 1px 6px;
+  line-height: 1.05;
+  vertical-align: top;
+}
+
+/* Summary matrix cells. Identical & near-identical & far cells get
+ * distinct text colours so an operator can scan the matrix without
+ * reading the percentages. */
+.diff-cell-self    { color: rgb(71 85 105); }             /* slate-600 */
+.diff-cell-missing { color: rgb(71 85 105); }
+.diff-cell-equal   { color: rgb(52 211 153); }            /* brand-ok */
+.diff-cell-near    { color: rgb(251 191 36); }            /* brand-warn */
+.diff-cell-far     { color: rgb(248 113 113); }           /* brand-err */
+
+/* ---------------------------------------------------------------------
+ * Compact table style for the Inventory / Sessions / Guardrails lists.
+ * ------------------------------------------------------------------ */
+table.thk {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+table.thk th,
+table.thk td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid rgb(31 36 46); /* brand-line */
+}
+table.thk th {
+  font-weight: 500;
+  color: rgb(148 163 184);  /* slate-400 */
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+}
+table.thk tr:hover td {
+  background-color: rgba(31, 36, 46, 0.5);
+}
+
+/* ---------------------------------------------------------------------
+ * Session status pills.
+ *
+ * Used by the Dashboard "Recent sessions" table and (later) the
+ * Sessions list page. The class is set from the route handler's
+ * derived ``status`` field (running/success/failed/partial) so the
+ * template stays branch-free.
+ *
+ * We keep these as a single class with modifiers (``.status-pill``
+ * + ``.status-pill--ok`` etc) so adding a new state later is a
+ * one-line CSS change rather than a DOM rewrite.
+ * ------------------------------------------------------------------ */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.status-pill--ok {
+  color: rgb(52 211 153);                /* brand-ok */
+  background-color: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.25);
+}
+.status-pill--warn {
+  color: rgb(251 191 36);                /* brand-warn */
+  background-color: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.25);
+}
+.status-pill--err {
+  color: rgb(248 113 113);               /* brand-err */
+  background-color: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.25);
+}
+.status-pill--info {
+  color: rgb(125 211 252);               /* brand-accent */
+  background-color: rgba(125, 211, 252, 0.12);
+  border-color: rgba(125, 211, 252, 0.25);
+}
+.status-pill--muted {
+  color: rgb(148 163 184);               /* slate-400 */
+  background-color: rgba(31, 36, 46, 0.6);
+  border-color: rgb(31 36 46);
+}
+
+/* ---------------------------------------------------------------------
+ * Run live page — per-device terminal tiles.
+ *
+ * The Run page renders one xterm.js terminal per device in a CSS grid.
+ * Each tile gets a status class (idle / connecting / running / done /
+ * failed / cancelled) so the border colour reflects the lifecycle at a
+ * glance, mirroring the status-pill colour family.
+ *
+ * The xterm container itself sits inside .term-tile__body. xterm.js
+ * sets its own font and background, so we only style the chrome.
+ * ------------------------------------------------------------------ */
+.term-tile {
+  display: flex;
+  flex-direction: column;
+  border-radius: 6px;
+  border: 1px solid rgb(31 36 46);       /* brand-line — default */
+  background-color: rgb(11 13 18);       /* brand-bg */
+  overflow: hidden;
+  transition: border-color 0.2s ease;
+}
+.term-tile--connecting { border-color: rgba(125, 211, 252, 0.45); }  /* accent  */
+.term-tile--running    { border-color: rgba(125, 211, 252, 0.45); }
+.term-tile--done       { border-color: rgba(52, 211, 153, 0.45); }   /* ok      */
+.term-tile--failed     { border-color: rgba(248, 113, 113, 0.55); }  /* err     */
+.term-tile--cancelled  { border-color: rgba(251, 191, 36, 0.45); }   /* warn    */
+
+.term-tile__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgb(31 36 46);
+  background-color: rgba(17, 20, 27, 0.85);
+  font-size: 12px;
+  color: rgb(226 232 240);
+}
+.term-tile__name {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.term-tile__cmd {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  color: rgb(148 163 184);               /* slate-400 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.term-tile__body {
+  position: relative;
+  /* xterm.js fills 100% of width/height of its container; the fit
+   * addon recomputes columns/rows on resize. We give a sensible
+   * default min-height so empty tiles aren't a 0-pixel sliver. */
+  min-height: 220px;
+  height: 100%;
+}
+.term-tile__body .xterm {
+  /* xterm.js renders its own canvas; we just stretch it. The
+   * .xterm-viewport descendant manages scroll. */
+  height: 100%;
+}
+
+/* ---------------------------------------------------------------------
+ * Subtle scrollbar styling so dark mode doesn't get bright system
+ * scrollbars on Chromium-family browsers. Firefox uses scrollbar-color.
+ * ------------------------------------------------------------------ */
+* {
+  scrollbar-color: rgb(31 36 46) transparent;
+  scrollbar-width: thin;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgb(31 36 46);
+  border-radius: 4px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgb(51 60 75);
+}
+
+/* =====================================================================
+ * LIGHT THEME
+ * =====================================================================
+ * The page markup was authored dark-first: templates hard-code light
+ * text utilities (text-slate-50/100/200/300, text-white) that assume a
+ * dark background, and a handful of rules above bake in dark RGB values
+ * for the terminal panes, tables, tiles, and scrollbars. Rewriting 340+
+ * utility occurrences across every template would be invasive and
+ * fragile, so instead we flip the theme centrally here, scoped to
+ * ``html[data-theme="light"]`` (set in base.html).
+ *
+ * Strategy:
+ *   1. Remap the dark-background text utilities to readable dark-on-light
+ *      greys (slate-50/100 -> near-black; 200/300 -> mid grey).
+ *   2. Re-skin the custom components (.term, table.thk, .term-tile,
+ *      diff tints, scrollbars) for a white surface.
+ * Brand colours (bg/pane/line/accent/...) are already light — they come
+ * from the Tailwind config in base.html — so bg-brand-* utilities need
+ * no override.
+ * ------------------------------------------------------------------ */
+
+/* 1. Text colour remap. Ordered light->dark so the visual hierarchy of
+ *    the original (50 brightest ... 400 dimmest) is preserved, just
+ *    inverted for a light surface. */
+html[data-theme="light"] .text-white,
+html[data-theme="light"] .text-slate-50,
+html[data-theme="light"] .text-slate-100 {
+  color: rgb(15 23 42);   /* slate-900 — primary text */
+}
+html[data-theme="light"] .text-slate-200 {
+  color: rgb(30 41 59);   /* slate-800 */
+}
+html[data-theme="light"] .text-slate-300 {
+  color: rgb(51 65 85);   /* slate-700 — body text */
+}
+/* slate-400/500/600/700 are already mid/dark greys that read fine on
+ * white, so they're left as Tailwind defines them. Hover states that
+ * brighten to white are remapped so they darken instead. */
+html[data-theme="light"] .hover\:text-white:hover {
+  color: rgb(15 23 42);
+}
+
+/* 2a. Terminal-style output panes (logs, diff, static command output). */
+html[data-theme="light"] .term {
+  color: rgb(30 41 59);             /* slate-800 */
+  background-color: rgb(248 250 252); /* slate-50 */
+  border-color: rgb(196 204 215);   /* matches brand-line */
+}
+
+/* 2b. Compact list tables. */
+html[data-theme="light"] table.thk th,
+html[data-theme="light"] table.thk td {
+  border-bottom-color: rgb(196 204 215);
+}
+html[data-theme="light"] table.thk th {
+  color: rgb(71 85 105);            /* slate-600 */
+}
+html[data-theme="light"] table.thk tr:hover td {
+  background-color: rgba(226, 232, 240, 0.5);
+}
+html[data-theme="light"] .diff-row-equal td {
+  color: rgb(30 41 59);
+}
+html[data-theme="light"] .diff-ctx {
+  color: rgb(100 116 139);          /* slate-500 */
+}
+
+/* 2b'. Muted status pill (e.g. the "Loopback" auth badge) was a dark
+ *      grey chip; re-skin it as a light grey chip so it doesn't sit as
+ *      a dark blob on the white status strip. */
+html[data-theme="light"] .status-pill--muted {
+  color: rgb(71 85 105);            /* slate-600 */
+  background-color: rgb(241 245 249); /* slate-100 */
+  border-color: rgb(196 204 215);   /* matches brand-line */
+}
+
+/* 2c. Active-nav highlight (defined dark at top of file). */
+html[data-theme="light"] body[data-nav="home"]        a[data-nav-link="home"],
+html[data-theme="light"] body[data-nav="inventory"]   a[data-nav-link="inventory"],
+html[data-theme="light"] body[data-nav="run"]         a[data-nav-link="run"],
+html[data-theme="light"] body[data-nav="sessions"]    a[data-nav-link="sessions"],
+html[data-theme="light"] body[data-nav="diff"]        a[data-nav-link="diff"],
+html[data-theme="light"] body[data-nav="guardrails"]  a[data-nav-link="guardrails"],
+html[data-theme="light"] body[data-nav="credentials"] a[data-nav-link="credentials"] {
+  background-color: rgb(224 242 254); /* sky-100 */
+  color: rgb(2 132 199);              /* brand-accent (light) */
+}
+
+/* 2d. Run-page terminal tiles. xterm.js itself sets a dark canvas; we
+ *     light up only the surrounding chrome so it matches the page. */
+html[data-theme="light"] .term-tile {
+  border-color: rgb(196 204 215);
+  background-color: rgb(255 255 255);
+}
+html[data-theme="light"] .term-tile__head {
+  border-bottom-color: rgb(196 204 215);
+  background-color: rgb(248 250 252);
+  color: rgb(30 41 59);
+}
+html[data-theme="light"] .term-tile__cmd {
+  color: rgb(100 116 139);
+}
+
+/* 2e. Scrollbars: light track/thumb. */
+html[data-theme="light"] * {
+  scrollbar-color: rgb(203 213 225) transparent;  /* slate-300 */
+}
+html[data-theme="light"] *::-webkit-scrollbar-thumb {
+  background: rgb(203 213 225);
+}
+html[data-theme="light"] *::-webkit-scrollbar-thumb:hover {
+  background: rgb(148 163 184);                    /* slate-400 */
+}
+
+/* 2f. The translucent header/footer used bg-brand-pane/60 over a dark
+ *     page; on white the backdrop-blur tint is invisible, which is fine.
+ *     Nothing to override. */

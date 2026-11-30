@@ -1,0 +1,184 @@
+{#
+  Top-level layout for every authenticated page.
+
+  Structure
+  ---------
+  * <header>  — slim top bar with app name, version, current inventory,
+                bind info, and a "sign out" link if auth is required.
+  * <aside>   — fixed left navigation pane. Each link sets its `data-nav`
+                attribute; the matching `nav` block in routes/_helpers.render
+                gets the `is-active` class via a small CSS rule keyed off
+                `<body data-nav>` so we never have to render n duplicates of
+                the markup with conditional classes.
+  * <main>    — page-specific content. Each page extends this template and
+                overrides the `content` block.
+  * <footer>  — always-on-screen status strip with the bind URL and a hint
+                that the GUI is a thin shell over the local engine.
+
+  Asset policy
+  ------------
+  * Tailwind v3 is loaded from a CDN by default. Operators in air-gapped
+    environments can drop a vendored ``tailwind.min.css`` under
+    ``static/vendor/`` and swap the ``<link>`` below; the markup uses only
+    standard utility classes so nothing else has to change.
+  * HTMX is loaded from a CDN as well. We pin the major version so a CDN
+    update can't silently change behaviour.
+  * Our own CSS/JS lives at ``/static/app.css`` and ``/static/app.js`` and
+    is intentionally small (no SPA framework, no build step).
+#}<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{ title }} · {{ app_name }}</title>
+
+    {# Tailwind via CDN. Pinned to a known-good major version so a future
+       Tailwind 4 release doesn't change the meaning of utility classes
+       under us. #}
+    <script src="https://cdn.tailwindcss.com/3.4.10"></script>
+    <script>
+      // Tailwind needs an inline config block for class scanning to work
+      // without a build step. We register the dark mode class strategy
+      // and set our brand colour palette in one place.
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            colors: {
+              brand: {
+                // Light theme palette. Backgrounds are near-white with a
+                // faint cool tint; lines are a mid grey so panes read as separate. Accent/status
+                // colours are darkened so they stay legible on white.
+                bg: "#f7f8fa",
+                pane: "#ffffff",
+                line: "#c4ccd7",
+                accent: "#0284c7",
+                accent2: "#7c3aed",
+                ok: "#059669",
+                warn: "#b45309",
+                err: "#dc2626",
+              },
+            },
+            fontFamily: {
+              mono: ['"JetBrains Mono"', "ui-monospace", "SFMono-Regular", "monospace"],
+            },
+          },
+        },
+      };
+    </script>
+
+    {# HTMX, pinned to 1.x. We deliberately do not pull in extras (htmx-ws,
+       hyperscript) here — the live-execution page in Phase 2 will load
+       what it needs locally. #}
+    <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+
+    <link rel="stylesheet" href="/static/app.css" />
+    <script defer src="/static/app.js"></script>
+
+    {# Optional per-page additions to <head>. Used by the Run live page to
+       pull in the xterm.css stylesheet without touching every other page. #}
+    {% block extra_head %}{% endblock %}
+  </head>
+  <body
+    class="min-h-screen bg-brand-bg text-slate-800 font-sans antialiased"
+    data-nav="{{ nav }}"
+  >
+    <div class="flex min-h-screen">
+      {# ---------------------------------------------------------------
+         LEFT PANE
+         --------------------------------------------------------------- #}
+      <aside
+        class="flex w-60 shrink-0 flex-col border-r border-brand-line bg-brand-pane"
+      >
+        <div class="px-4 py-5 border-b border-brand-line">
+          <a href="/" class="block">
+            <div class="text-lg font-semibold tracking-tight text-brand-accent">
+              {{ app_name }}
+            </div>
+            <div class="text-xs text-slate-400 mt-0.5">v{{ app_version }}</div>
+          </a>
+        </div>
+
+        <nav class="flex-1 overflow-y-auto py-3">
+          <ul class="space-y-0.5 px-2">
+            {%- macro nav_item(slug, href, label, icon) -%}
+              <li>
+                <a
+                  href="{{ href }}"
+                  data-nav-link="{{ slug }}"
+                  class="nav-link group flex items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-300 hover:bg-brand-line hover:text-white transition-colors"
+                >
+                  <span class="text-slate-400 group-hover:text-brand-accent" aria-hidden="true">{{ icon }}</span>
+                  <span>{{ label }}</span>
+                </a>
+              </li>
+            {%- endmacro -%}
+            {%- for item in nav_items %}
+            {{ nav_item(item.slug, item.href, item.label, item.icon) }}
+            {%- endfor %}
+          </ul>
+        </nav>
+
+        <div class="border-t border-brand-line px-4 py-3 text-xs text-slate-500">
+          <div class="truncate" title="{{ inventory_path }}">
+            <span class="text-slate-400">inventory:</span>
+            <span class="text-slate-200">{{ inventory_path | basename }}</span>
+          </div>
+          <div class="mt-1">
+            <span class="text-slate-400">bind:</span>
+            <span class="text-slate-200">{{ bind_host }}:{{ bind_port }}</span>
+          </div>
+          <div class="mt-1" data-edition>
+            <span class="text-slate-400">edition:</span>
+            <span class="text-slate-200">{{ edition_label }}</span>
+            {% if not has_pro %}
+              <a href="{{ pro_url }}" target="_blank" rel="noopener"
+                 class="ml-1 text-brand-accent hover:underline">AI 連携は Pro</a>
+            {% endif %}
+          </div>
+          {% if auth_required %}
+            <div class="mt-2">
+              <a href="/auth/logout" class="text-brand-accent hover:underline"
+                >Sign out</a
+              >
+            </div>
+          {% endif %}
+        </div>
+      </aside>
+
+      {# ---------------------------------------------------------------
+         MAIN COLUMN
+         --------------------------------------------------------------- #}
+      <div class="flex flex-1 flex-col min-w-0">
+        <header
+          class="flex items-center justify-between border-b border-brand-line bg-brand-pane/60 px-6 py-3 backdrop-blur"
+        >
+          <h1 class="text-base font-medium text-slate-100">{{ title }}</h1>
+          <div class="text-xs text-slate-400 font-mono">
+            {{ bind_host }}:{{ bind_port }}
+          </div>
+        </header>
+
+        <main class="flex-1 overflow-y-auto px-6 py-6">
+          {% block content %}{% endblock %}
+        </main>
+
+        <footer
+          class="border-t border-brand-line bg-brand-pane/60 px-6 py-2 text-xs text-slate-500"
+        >
+          {{ app_name }} {{ app_version }} ·
+          local GUI over the terminalhack engine ·
+          {% if auth_required %}token auth ON{% else %}loopback (no auth){% endif %}
+        </footer>
+      </div>
+    </div>
+
+    {# Optional per-page additions to the end of <body>. Used by the Run live
+       page to load xterm.js + the page-specific wiring after the layout is
+       in the DOM. Other pages leave this block empty. #}
+    {% block extra_scripts %}{% endblock %}
+
+    {# Add-on parts at the end of every page (e.g. Pro's "AIに相談" panel). #}
+    {% for tpl in plugin_base_includes %}{% include tpl %}{% endfor %}
+  </body>
+</html>

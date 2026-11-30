@@ -1,0 +1,49 @@
+# Read-only audit playbook for Cisco edge routers.
+#
+# Run it with:
+#
+#   terminalhack play examples/playbooks/audit-config.yaml \
+#       -i examples/inventory.yaml
+#
+# Add `--dry-run` to render the steps and evaluate any when-clauses
+# without opening SSH sessions.
+#
+# Equivalent ad-hoc invocation (no playbook engine):
+#
+#   terminalhack run -i examples/inventory.yaml -g edge-routers \
+#       "terminal length 0" "show version" "show running-config" \
+#       "show ip interface brief"
+name: audit-config
+description: |
+  Collect baseline configuration data from Cisco edge routers without
+  changing anything on the device.
+selectors:
+  - g:edge-routers
+tags:
+  - audit
+  - read-only
+steps:
+  - name: disable pager
+    command: terminal length 0
+    on_failure: continue   # Some platforms reject this; safe to keep going.
+  - name: show version
+    command: show version
+    register: version_out
+  - name: show running config
+    command: show running-config
+  - name: show interfaces brief
+    command: show ip interface brief
+    notify:
+      - audit-summary
+  # Demonstrates the `when:` clause: only run on devices that exposed an
+  # IOS-XE banner in `show version`. Other devices silently skip.
+  - name: show inventory (XE only)
+    command: show inventory
+    when: "'IOS-XE' in (version_out.stdout if version_out else '')"
+    on_failure: continue
+handlers:
+  # Notified once per device, after the main steps finish, only if at
+  # least one notifying step succeeded. Use it to log a tidy summary
+  # line into the device's session log.
+  - name: audit-summary
+    command: "show clock"

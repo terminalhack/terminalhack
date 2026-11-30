@@ -1,0 +1,376 @@
+{#
+  Per-session detail page.
+
+  Layout
+  ------
+  1. Header card – id, label, status, timing, success/fail counts.
+  2. Planned commands – the raw command list captured at session start.
+  3. Devices – status table; each row anchors into the matching log
+     preview below, and exposes the raw-log download URL.
+  4. Log previews – one collapsible block per device, showing the last
+     N lines (DETAIL_LOG_PREVIEW_LINES) with a hint when truncated.
+
+  Required context (built in routes/sessions.py):
+    session       – dict (enriched via _enrich_session_detail)
+    devices       – list[dict] (enriched via _enrich_devices)
+    commands      – list[str] (the planned command list)
+    previews      – list[dict] with keys
+                      device, available, total_lines, preview_lines, content
+    preview_lines – int, the cap used when reading the log
+#}{% extends "base.html" %}
+{% block content %}
+  {# --------------------------------------------------------------
+     BREADCRUMB / BACKLINK
+     --------------------------------------------------------------
+     A standalone backlink (rather than a full breadcrumb trail) is
+     enough at this depth — the left nav already covers global
+     navigation, so this is just to escape the deep-link case where
+     a user landed straight on /sessions/<id>.
+  #}
+  <nav class="text-xs text-slate-500">
+    <a href="/sessions" class="text-brand-accent hover:underline">← Sessions</a>
+    <span class="mx-1 text-slate-700">/</span>
+    <span class="font-mono text-slate-400" title="{{ session.id }}"
+      >{{ session.id_short }}</span
+    >
+  </nav>
+
+  {# --------------------------------------------------------------
+     HEADER CARD
+     --------------------------------------------------------------
+     The full session ID is displayed once with a copy button; every
+     other reference uses the short prefix to keep the page scannable.
+     Status mapping uses the same vocabulary as the list page so the
+     CSS pills carry over unchanged.
+  #}
+  <section
+    class="mt-3 rounded-lg border border-brand-line bg-brand-pane px-5 py-4"
+  >
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="min-w-0">
+        <h2 class="text-lg font-semibold text-slate-100">
+          {{ session.label }}
+        </h2>
+        <div class="mt-1 flex items-center gap-2">
+          <code
+            id="session-id-full"
+            class="rounded bg-brand-bg px-2 py-1 font-mono text-xs text-slate-300"
+            >{{ session.id }}</code
+          >
+          <button
+            type="button"
+            data-copy-target="#session-id-full"
+            class="rounded border border-brand-line px-2 py-1 text-xs text-slate-400 hover:border-brand-accent hover:text-brand-accent"
+            title="Copy session ID"
+          >
+            Copy
+          </button>
+
+          <div class="inline-flex gap-2 ml-4">
+            <form
+              method="post"
+              action="/sessions/{{ session.id }}/rerun"
+              class="inline"
+            >
+              <button
+                type="submit"
+                hx-post="/sessions/{{ session.id }}/rerun"
+                hx-confirm="Run session {{ session.id_short }} again with the same devices and commands?"
+                hx-disabled-elt="this"
+                hx-swap="none"
+                class="rounded border border-brand-accent/60 bg-brand-pane px-3 py-1 text-xs font-medium text-brand-accent hover:border-brand-accent hover:bg-brand-accent/10"
+              >
+                Run again
+              </button>
+            </form>
+            <a
+              href="/publish/session/{{ session.id }}"
+              class="rounded border border-brand-line bg-brand-pane px-3 py-1 text-xs font-medium text-slate-200 hover:border-brand-accent"
+            >
+              GitHubへ送る
+            </a>
+            <form
+              method="post"
+              action="/sessions/{{ session.id }}/delete"
+              class="inline"
+            >
+              <button
+                type="submit"
+                hx-post="/sessions/{{ session.id }}/delete"
+                hx-confirm="Are you sure you want to permanently delete session {{ session.id_short }} and all its log files?"
+                hx-disabled-elt="this"
+                hx-swap="none"
+                class="rounded border border-brand-err/60 bg-brand-pane px-3 py-1 text-xs font-medium text-brand-err hover:border-brand-err hover:bg-brand-err/10"
+              >
+                Delete
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+      <div>
+        {% if session.status == "success" %}
+          <span class="status-pill status-pill--ok">success</span>
+        {% elif session.status == "failed" %}
+          <span class="status-pill status-pill--err">failed</span>
+        {% elif session.status == "partial" %}
+          <span class="status-pill status-pill--warn">partial</span>
+        {% elif session.status == "running" %}
+          <span class="status-pill status-pill--info">running</span>
+        {% else %}
+          <span class="status-pill status-pill--muted">{{ session.status }}</span>
+        {% endif %}
+      </div>
+    </div>
+
+    {# Stats grid: deliberately uses tabular numerals via font-mono so
+       columns line up across the four cards without flexbox math. #}
+    <dl
+      class="mt-4 grid grid-cols-2 gap-4 text-xs sm:grid-cols-4"
+    >
+      <div>
+        <dt class="text-slate-500 uppercase tracking-wider">Started</dt>
+        <dd class="mt-1 font-mono text-slate-200">
+          {{ session.started_at or "—" }}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-slate-500 uppercase tracking-wider">Ended</dt>
+        <dd class="mt-1 font-mono text-slate-200">
+          {{ session.ended_at or "—" }}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-slate-500 uppercase tracking-wider">Duration</dt>
+        <dd class="mt-1 font-mono text-slate-200">
+          {% if session.duration_sec %}
+            {{ "%.2fs" | format(session.duration_sec) }}
+          {% else %}
+            —
+          {% endif %}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-slate-500 uppercase tracking-wider">OK / Fail</dt>
+        <dd class="mt-1 font-mono">
+          <span class="text-brand-ok">{{ session.success_count }}</span>
+          <span class="text-slate-500">/</span>
+          <span class="text-brand-err">{{ session.failed_count }}</span>
+        </dd>
+      </div>
+    </dl>
+  </section>
+
+  {# --------------------------------------------------------------
+     PLANNED COMMANDS
+     --------------------------------------------------------------
+     This is the **planned** command set captured at insert_session
+     time, not the per-device execution history (the latter would
+     need a join the index doesn't yet expose). It still earns its
+     place on the page because it's the single most useful piece of
+     context when revisiting a session: "what did I tell it to run?"
+  #}
+  <section class="mt-6">
+    <h3
+      class="text-sm font-semibold uppercase tracking-wider text-slate-300"
+    >
+      Planned commands
+      <span
+        class="ml-2 text-xs font-normal lowercase tracking-normal text-slate-500"
+        >({{ commands | length }})</span
+      >
+    </h3>
+    <div
+      class="mt-2 overflow-hidden rounded-lg border border-brand-line bg-brand-pane"
+    >
+      {% if commands %}
+        <ol
+          class="divide-y divide-brand-line/60 font-mono text-xs"
+          start="1"
+        >
+          {% for cmd in commands %}
+            <li
+              class="flex items-baseline gap-3 px-4 py-2 text-slate-200"
+            >
+              <span class="w-6 shrink-0 text-right text-slate-600"
+                >{{ loop.index }}</span
+              >
+              <code class="break-all">{{ cmd }}</code>
+            </li>
+          {% endfor %}
+        </ol>
+      {% else %}
+        <p class="px-4 py-3 text-xs text-slate-500">
+          No commands recorded for this session.
+        </p>
+      {% endif %}
+    </div>
+  </section>
+
+  {# --------------------------------------------------------------
+     DEVICES TABLE
+     --------------------------------------------------------------
+     Status mapping mirrors _enrich_devices: a NULL ``success`` means
+     "still in flight", which we render as a "running" pill. Each row
+     anchors into the matching log preview below; the raw-log link
+     points at the API endpoint so curl users get the same URL the
+     UI does.
+  #}
+  <section class="mt-6">
+    <h3 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+      Devices
+      <span
+        class="ml-2 text-xs font-normal lowercase tracking-normal text-slate-500"
+        >({{ devices | length }})</span
+      >
+    </h3>
+    <div
+      class="mt-2 overflow-hidden rounded-lg border border-brand-line bg-brand-pane"
+    >
+      <table class="min-w-full divide-y divide-brand-line text-sm">
+        <thead class="bg-brand-bg/40">
+          <tr class="text-left text-xs uppercase tracking-wider text-slate-500">
+            <th class="px-4 py-2 font-medium">Device</th>
+            <th class="px-4 py-2 font-medium">Status</th>
+            <th class="px-4 py-2 font-medium">Error</th>
+            <th class="px-4 py-2 font-medium text-right">Log</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-brand-line/60">
+          {% if devices %}
+            {% for d in devices %}
+              <tr class="hover:bg-brand-line/40">
+                <td class="px-4 py-2">
+                  <a
+                    href="#log-{{ d.device }}"
+                    class="font-mono text-slate-200 hover:text-brand-accent"
+                  >
+                    {{ d.device }}
+                  </a>
+                </td>
+                <td class="px-4 py-2">
+                  {% if d.status == "success" %}
+                    <span class="status-pill status-pill--ok">success</span>
+                  {% elif d.status == "failed" %}
+                    <span class="status-pill status-pill--err">failed</span>
+                  {% elif d.status == "running" %}
+                    <span class="status-pill status-pill--info">running</span>
+                  {% else %}
+                    <span class="status-pill status-pill--muted">
+                      {{ d.status }}
+                    </span>
+                  {% endif %}
+                </td>
+                <td
+                  class="px-4 py-2 text-xs text-slate-400"
+                >
+                  {% if d.error %}
+                    <span class="text-brand-err">{{ d.error }}</span>
+                  {% else %}
+                    <span class="text-slate-700">—</span>
+                  {% endif %}
+                </td>
+                <td class="px-4 py-2 text-right">
+                  <a
+                    href="/sessions/{{ session.id }}/devices/{{ d.device }}/log"
+                    class="text-xs text-brand-accent hover:underline"
+                    title="Download raw log (text/plain)"
+                    >View raw</a
+                  >
+                </td>
+              </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td
+                colspan="4"
+                class="px-4 py-6 text-center text-xs text-slate-500"
+              >
+                No devices recorded for this session.
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {# --------------------------------------------------------------
+     LOG PREVIEWS
+     --------------------------------------------------------------
+     Each device gets a <details> block. Closed by default to keep
+     long sessions navigable; opening one reveals the last
+     ``preview_lines`` lines of that device's log file. The "view
+     raw" link in the summary line goes to the API endpoint so
+     piping into ``less`` or ``grep`` works without leaving the
+     terminal.
+
+     We don't try to highlight ANSI escapes here — the sink already
+     stripped them; the captured text is plain ASCII/UTF-8. If we
+     ever want to syntax-colour (e.g. highlight ``error`` /
+     ``failed`` substrings), do it as a CSS overlay on the <pre>,
+     not by transforming the captured text on the server.
+  #}
+  <section class="mt-6">
+    <h3 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+      Log previews
+      <span
+        class="ml-2 text-xs font-normal lowercase tracking-normal text-slate-500"
+        >last {{ preview_lines }} lines per device</span
+      >
+    </h3>
+    <div class="mt-2 space-y-3">
+      {% if previews %}
+        {% for p in previews %}
+          <details
+            id="log-{{ p.device }}"
+            class="overflow-hidden rounded-lg border border-brand-line bg-brand-pane"
+          >
+            <summary
+              class="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-sm hover:bg-brand-line/40"
+            >
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="font-mono text-slate-200">{{ p.device }}</span>
+                {% if p.available %}
+                  <span class="text-xs text-slate-500">
+                    {% if p.total_lines > p.preview_lines %}
+                      showing last {{ p.preview_lines }} of {{ p.total_lines }} lines
+                    {% else %}
+                      {{ p.total_lines }} line{% if p.total_lines != 1 %}s{% endif %}
+                    {% endif %}
+                  </span>
+                {% else %}
+                  <span class="text-xs text-slate-500">log unavailable</span>
+                {% endif %}
+              </div>
+              <a
+                href="/sessions/{{ session.id }}/devices/{{ p.device }}/log"
+                class="text-xs text-brand-accent hover:underline"
+                onclick="event.stopPropagation();"
+                title="Download raw log (text/plain)"
+                >view raw</a
+              >
+            </summary>
+            <div class="border-t border-brand-line bg-brand-bg">
+              {% if p.available %}
+                <pre
+                  class="max-h-96 overflow-auto px-4 py-3 font-mono text-xs leading-relaxed text-slate-300"
+                ><code>{{ p.content }}</code></pre>
+              {% else %}
+                <p class="px-4 py-3 text-xs text-slate-500">
+                  No log file is available for this device. The log path
+                  recorded in the index does not point inside the configured
+                  sessions directory, or the file has been removed.
+                </p>
+              {% endif %}
+            </div>
+          </details>
+        {% endfor %}
+      {% else %}
+        <p class="text-xs text-slate-500">
+          No device logs are associated with this session yet.
+        </p>
+      {% endif %}
+    </div>
+  </section>
+{% endblock %}

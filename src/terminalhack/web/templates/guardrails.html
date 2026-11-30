@@ -1,0 +1,332 @@
+{#
+  Guardrails catalogue + inline regex tester.
+
+  This page answers two operator questions on one screen:
+
+    1. "Which rules will fire on a <device-type>?"
+       → catalogue table with device_type / severity filters.
+    2. "Would this exact command be flagged?"
+       → tester form that POSTs (well, GETs — see route docstring) the
+         command + device-type and renders an inline verdict.
+
+  HTMX powers the tester so the verdict swaps in without a full page
+  reload; the catalogue filters are a plain GET form so they remain
+  shareable / bookmarkable URLs and work with JS disabled.
+
+  Required context (built in routes/guardrails.py):
+    rules           – list[dict] of projected guardrails (post-filter)
+    total_rules     – int, size of the full registry
+    filtered_count  – int, len(rules) (passed for clarity)
+    device_types    – sorted list[str] of *concrete* device types
+                      referenced by any rule. The wildcard "*" is
+                      surfaced separately as a special filter option.
+    severities      – ["warn", "confirm", "block"]
+    filter          – {device_type: str, severity: str} echoing the
+                      currently-active filter values (empty == none)
+    tester_result   – None on first load (the HTMX target div is empty)
+    tester_form     – {command: str, device_type: str} for pre-fill
+
+  Rule projection shape (see _project_guardrail in the route module):
+    {name, description, pattern, device_types: list[str],
+     severity: "warn"|"confirm"|"block", applies_to_all: bool,
+     confirm_message_preview: str}
+#}{% extends "base.html" %}
+
+{#
+  Severity → pill colour mapping, kept inline so the template is
+  self-contained. The same mapping appears in
+  _guardrails_tester_result.html; if it diverges in a third place
+  we should extract it into a shared macros file.
+
+  Rationale for each colour:
+    block   → err  (red)    – clear "stop", will refuse execution
+    confirm → warn (amber)  – "are you sure?", interactive prompt
+    warn    → info (cyan)   – advisory, never blocks
+    none    → ok   (green)  – tester verdict only; no rule fired
+    *       → muted         – fallback for any future severity value
+#}
+{% macro severity_pill(sev) -%}
+  {%- set css = {
+        'block':   'err',
+        'confirm': 'warn',
+        'warn':    'info',
+        'none':    'ok',
+      }.get(sev, 'muted') -%}
+  <span class="status-pill status-pill--{{ css }}">{{ sev }}</span>
+{%- endmacro %}
+
+{% block content %}
+  {# --------------------------------------------------------------
+     SUMMARY STRIP — rule counts and a hint about the filter state.
+     -------------------------------------------------------------- #}
+  <section class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-4 py-3">
+      <div class="text-xs uppercase tracking-wider text-slate-500">Total rules</div>
+      <div class="mt-1 text-2xl font-semibold text-slate-100">{{ total_rules }}</div>
+    </div>
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-4 py-3">
+      <div class="text-xs uppercase tracking-wider text-slate-500">Showing</div>
+      <div class="mt-1 text-2xl font-semibold text-slate-100">
+        {{ filtered_count }}
+        {% if filtered_count != total_rules %}
+          <span class="text-sm font-normal text-slate-500">/ {{ total_rules }}</span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-4 py-3">
+      <div class="text-xs uppercase tracking-wider text-slate-500">Device types</div>
+      <div class="mt-1 text-2xl font-semibold text-slate-100">
+        {{ device_types | length }}
+      </div>
+    </div>
+  </section>
+
+  <p class="mt-2 text-xs text-slate-500">
+    Catalogue lists every guardrail loaded by the server (built-ins +
+    any <code class="font-mono text-slate-400">--guardrails-file</code>
+    extensions). The tester is read-only: it queries the registry but
+    does <em>not</em> execute any command.
+  </p>
+
+  {# --------------------------------------------------------------
+     TESTER — first because operators reach for it most often. The
+     form GETs to /guardrails/test; HTMX swaps the result fragment
+     into #tester-result. With JS disabled the form still submits
+     and the user lands on the bare fragment URL — a degraded but
+     functional path; the CLI's `terminalhack guardrails test`
+     covers the headless workflow.
+     -------------------------------------------------------------- #}
+  <section class="mt-6">
+    <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+      Tester
+    </h2>
+    <p class="mt-1 text-xs text-slate-500">
+      Evaluate a command against the registry. The verdict shows
+      every rule that would fire and the strictest aggregated
+      severity. No bypass list is applied — you see the raw rule-set
+      view, not a per-operator policy decision.
+    </p>
+
+    <form
+      class="mt-3 grid gap-3 rounded-lg border border-brand-line bg-brand-pane p-4 sm:grid-cols-[1fr_220px_auto] sm:items-end"
+      hx-get="/guardrails/test"
+      hx-target="#tester-result"
+      hx-swap="innerHTML"
+      hx-indicator="#tester-spinner"
+      action="/guardrails/test"
+      method="get"
+    >
+      <label class="flex flex-col gap-1 text-xs text-slate-400">
+        <span>Command</span>
+        <input
+          type="text"
+          name="command"
+          required
+          maxlength="4096"
+          autocomplete="off"
+          placeholder="e.g. write erase"
+          value="{{ tester_form.command }}"
+          class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+        />
+      </label>
+
+      <label class="flex flex-col gap-1 text-xs text-slate-400">
+        <span>Device type</span>
+        <select
+          name="device_type"
+          class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+        >
+          {# Empty == "unknown device type", which fires only the
+             wildcard-scoped rules. We do NOT offer "*" here because
+             "*" describes a rule's scope, not a device's identity —
+             you can't actually run a command "as the wildcard". #}
+          <option
+            value=""
+            {% if not tester_form.device_type %}selected{% endif %}
+          >(unknown — wildcard rules only)</option>
+          {% for dt in device_types %}
+            <option
+              value="{{ dt }}"
+              {% if tester_form.device_type == dt %}selected{% endif %}
+            >{{ dt }}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <button
+        type="submit"
+        class="rounded-md bg-brand-accent px-4 py-2 text-sm font-semibold text-brand-bg hover:bg-brand-accent/90 focus:outline-none focus:ring-2 focus:ring-brand-accent/50"
+      >
+        Test
+        <span
+          id="tester-spinner"
+          class="htmx-indicator ml-1 inline-block animate-pulse"
+        >…</span>
+      </button>
+    </form>
+
+    {# HTMX swap target. Empty on first load; populated by either the
+       initial server render (when ?command=... is in the URL — not
+       implemented today, but kept room for) or by a tester
+       submission. #}
+    <div id="tester-result" class="mt-3">
+      {% if tester_result %}
+        {% include "_guardrails_tester_result.html" %}
+      {% endif %}
+    </div>
+  </section>
+
+  {# --------------------------------------------------------------
+     CATALOGUE — the full rule list, with URL-driven filters.
+     -------------------------------------------------------------- #}
+  <section class="mt-8">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+        Catalogue
+      </h2>
+
+      {# Plain GET form — no HTMX. Filters reload the whole page so
+         the URL reflects the current view state and is shareable. #}
+      <form
+        action="/guardrails"
+        method="get"
+        class="flex flex-wrap items-end gap-2 text-xs"
+      >
+        <label class="flex flex-col gap-1 text-slate-400">
+          <span>Scope</span>
+          <select
+            name="device_type"
+            class="rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+          >
+            <option
+              value=""
+              {% if not filter.device_type %}selected{% endif %}
+            >All</option>
+            {# "*" filter = "show only rules with the wildcard scope"
+               i.e. rules that fire for *every* device type. Useful
+               when scanning a custom guardrails file for over-broad
+               rules. #}
+            <option
+              value="*"
+              {% if filter.device_type == '*' %}selected{% endif %}
+            >Universal (*)</option>
+            {% for dt in device_types %}
+              <option
+                value="{{ dt }}"
+                {% if filter.device_type == dt %}selected{% endif %}
+              >{{ dt }}</option>
+            {% endfor %}
+          </select>
+        </label>
+
+        <label class="flex flex-col gap-1 text-slate-400">
+          <span>Severity</span>
+          <select
+            name="severity"
+            class="rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+          >
+            <option
+              value=""
+              {% if not filter.severity %}selected{% endif %}
+            >All</option>
+            {% for sev in severities %}
+              <option
+                value="{{ sev }}"
+                {% if filter.severity == sev %}selected{% endif %}
+              >{{ sev }}</option>
+            {% endfor %}
+          </select>
+        </label>
+
+        <button
+          type="submit"
+          class="rounded-md border border-brand-line bg-brand-bg px-3 py-1.5 text-sm text-slate-200 hover:border-brand-accent hover:text-brand-accent focus:outline-none"
+        >
+          Apply
+        </button>
+        {% if filter.device_type or filter.severity %}
+          <a
+            href="/guardrails"
+            class="rounded-md px-3 py-1.5 text-sm text-slate-400 hover:text-slate-200"
+          >Reset</a>
+        {% endif %}
+      </form>
+    </div>
+
+    <div
+      class="mt-3 overflow-hidden rounded-lg border border-brand-line bg-brand-pane"
+    >
+      <table class="min-w-full divide-y divide-brand-line text-sm">
+        <thead class="bg-brand-bg/40">
+          <tr class="text-left text-xs uppercase tracking-wider text-slate-500">
+            <th class="px-4 py-2 font-medium">Name</th>
+            <th class="px-4 py-2 font-medium">Severity</th>
+            <th class="px-4 py-2 font-medium">Scope</th>
+            <th class="px-4 py-2 font-medium">Pattern</th>
+            <th class="px-4 py-2 font-medium">Description</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-brand-line/60">
+          {% if rules %}
+            {% for rule in rules %}
+              <tr class="hover:bg-brand-line/40">
+                <td class="px-4 py-2 align-top">
+                  <div class="font-mono text-slate-100">{{ rule.name }}</div>
+                </td>
+                <td class="px-4 py-2 align-top">
+                  {{ severity_pill(rule.severity) }}
+                </td>
+                <td class="px-4 py-2 align-top">
+                  {% if rule.applies_to_all %}
+                    {# Italicised "all" reads as a label, not a
+                       device-type name. Keeps the column compact
+                       compared to listing "*" literally. #}
+                    <em class="text-slate-400">all</em>
+                  {% else %}
+                    <div class="flex flex-wrap gap-1">
+                      {% for dt in rule.device_types %}
+                        <span
+                          class="rounded bg-brand-bg px-2 py-0.5 text-xs text-slate-300"
+                        >{{ dt }}</span>
+                      {% endfor %}
+                    </div>
+                  {% endif %}
+                </td>
+                <td class="px-4 py-2 align-top">
+                  {# Title attr surfaces the full pattern on hover for
+                     long regexes; the cell itself wraps to keep the
+                     row height bounded on a narrow viewport. #}
+                  <code
+                    class="break-all font-mono text-xs text-amber-300"
+                    title="{{ rule.pattern }}"
+                  >{{ rule.pattern }}</code>
+                </td>
+                <td class="px-4 py-2 align-top text-slate-300">
+                  {{ rule.description }}
+                </td>
+              </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td
+                colspan="5"
+                class="px-4 py-8 text-center text-sm text-slate-500"
+              >
+                {% if filter.device_type or filter.severity %}
+                  No rules match the current filter.
+                  <a
+                    href="/guardrails"
+                    class="ml-2 text-brand-accent hover:underline"
+                  >Reset filters</a>
+                {% else %}
+                  The registry is empty. Load built-ins or pass
+                  <code class="font-mono">--guardrails-file</code>.
+                {% endif %}
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

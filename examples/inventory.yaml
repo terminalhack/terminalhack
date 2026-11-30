@@ -1,0 +1,99 @@
+# terminalhack inventory example
+# ==============================
+#
+# This file demonstrates every feature of the inventory loader. Copy it,
+# trim what you don't need, and start your own inventory from it.
+#
+# Lookup precedence (highest wins):
+#   device.<field>  >  group.vars.<field>  >  defaults.<field>
+#
+# Authentication secrets are NEVER stored here. Reference them by identifier
+# and store the actual value in the OS keyring with `terminalhack creds set`.
+
+defaults:
+  port: 22
+  username: admin
+  device_type: linux
+  auth:
+    use_agent: true            # Try SSH agent first.
+    # key_path: ~/.ssh/id_ed25519  # Uncomment to default to a key file.
+
+groups:
+  # ---------------------------------------------------------------------------
+  # Linux app servers reachable directly.
+  # ---------------------------------------------------------------------------
+  app-servers:
+    vars:
+      device_type: linux
+      env: production
+    auth:
+      key_path: ~/.ssh/id_ed25519
+    devices:
+      - name: app-01
+        host: 10.10.0.11
+        tags: [app, linux, production]
+      - name: app-02
+        host: 10.10.0.12
+        tags: [app, linux, production]
+      - name: app-03
+        host: 10.10.0.13
+        tags: [app, linux, production]
+
+  # ---------------------------------------------------------------------------
+  # Cisco IOS edge routers behind a bastion.
+  # ---------------------------------------------------------------------------
+  edge-routers:
+    vars:
+      device_type: cisco_ios
+      site: tokyo
+    auth:
+      use_agent: false
+      password_var: EDGE_ROUTER_PWD       # Stored in keyring.
+      enable_password_var: EDGE_ENABLE    # Optional Cisco enable secret.
+    jump_host:
+      host: bastion.tokyo.example.com
+      port: 22
+      username: jump-user
+      key_path: ~/.ssh/id_ed25519
+    devices:
+      - name: edge-r1
+        host: 192.0.2.10
+        tags: [router, tokyo, critical]
+      - name: edge-r2
+        host: 192.0.2.11
+        tags: [router, tokyo, critical]
+
+  # ---------------------------------------------------------------------------
+  # Inheritance: aggregator group includes everything in core groups
+  # plus its own additions. Useful for "everything in production".
+  # ---------------------------------------------------------------------------
+  production:
+    children:
+      - app-servers
+      - edge-routers
+    vars:
+      env: production
+    devices:
+      - name: db-primary
+        host: 10.20.0.5
+        username: dbops             # Override the default username for this device.
+        tags: [database, production, critical]
+        vars:
+          backup_window: "02:00-04:00"
+
+  # ---------------------------------------------------------------------------
+  # Lab devices: insecure host key check is OK here, but never in production.
+  # ---------------------------------------------------------------------------
+  lab:
+    vars:
+      device_type: cisco_xr
+      env: lab
+    devices:
+      - name: lab-xr-1
+        host: 10.99.0.1
+        tags: [lab, xr]
+      - name: lab-linux
+        host: 10.99.0.50
+        device_type: linux
+        username: root
+        tags: [lab, linux]

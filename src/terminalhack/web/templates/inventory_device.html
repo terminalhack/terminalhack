@@ -1,0 +1,252 @@
+{#
+  Per-device inventory detail page.
+
+  Shows everything ``Device.model_dump()`` carries — connection target,
+  effective auth hints, jump host, tags, group membership, and free-form
+  vars — so an operator can spot at a glance "is this what I think it
+  is?" before running a command against it.
+
+  Only credential *identifiers* are displayed (key paths, password_var
+  keys). Actual secrets live in the OS keyring and are unreachable from
+  the web layer; the Credentials page handles set/delete separately.
+
+  Required context:
+    device – serialised dict from routes/inventory._device_to_dict
+#}{% extends "base.html" %}
+{% block content %}
+  <div class="mb-4 flex flex-wrap items-baseline justify-between gap-3">
+    <div>
+      <a
+        href="/inventory"
+        class="text-xs text-slate-500 hover:text-brand-accent"
+        >&larr; Inventory</a
+      >
+      <h2 class="mt-1 font-mono text-2xl font-semibold text-slate-100">
+        {{ device.name }}
+      </h2>
+    </div>
+    <div class="text-xs text-slate-500">
+      type:
+      <span class="text-slate-300">{{ device.device_type }}</span>
+    </div>
+  </div>
+
+  {# --------------------------------------------------------------
+     CONNECTION
+     -------------------------------------------------------------- #}
+  <section
+    class="rounded-lg border border-brand-line bg-brand-pane px-5 py-4"
+  >
+    <h3 class="text-xs uppercase tracking-wider text-slate-500">Connection</h3>
+    <dl class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">
+      <div>
+        <dt class="text-xs text-slate-500">Host</dt>
+        <dd class="mt-0.5 font-mono text-slate-100">{{ device.host }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs text-slate-500">Port</dt>
+        <dd class="mt-0.5 font-mono text-slate-100">{{ device.port }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs text-slate-500">Username</dt>
+        <dd class="mt-0.5 font-mono text-slate-100">
+          {{ device.username or "—" }}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-xs text-slate-500">Device type</dt>
+        <dd class="mt-0.5 font-mono text-slate-100">{{ device.device_type }}</dd>
+      </div>
+    </dl>
+  </section>
+
+  {# --------------------------------------------------------------
+     AUTH
+     -------------------------------------------------------------- #}
+  <section
+    class="mt-4 rounded-lg border border-brand-line bg-brand-pane px-5 py-4"
+  >
+    <h3 class="text-xs uppercase tracking-wider text-slate-500">
+      Authentication
+    </h3>
+    <dl class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">
+      <div>
+        <dt class="text-xs text-slate-500">SSH agent</dt>
+        <dd class="mt-0.5 text-slate-100">
+          {% if device.auth.use_agent %}
+            <span class="text-brand-ok">enabled</span>
+          {% else %}
+            <span class="text-slate-500">disabled</span>
+          {% endif %}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-xs text-slate-500">Key path</dt>
+        <dd class="mt-0.5 font-mono text-slate-100">
+          {{ device.auth.key_path or "—" }}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-xs text-slate-500">Password (keyring key)</dt>
+        <dd class="mt-0.5 font-mono text-slate-100">
+          {% if device.auth.password_var %}
+            {{ device.auth.password_var }}
+            <span class="ml-1 text-xs text-slate-500"
+              >(secret stored in OS keyring)</span
+            >
+          {% else %}
+            —
+          {% endif %}
+        </dd>
+      </div>
+      <div>
+        <dt class="text-xs text-slate-500">Enable secret (keyring key)</dt>
+        <dd class="mt-0.5 font-mono text-slate-100">
+          {% if device.auth.enable_password_var %}
+            {{ device.auth.enable_password_var }}
+            <span class="ml-1 text-xs text-slate-500"
+              >(secret stored in OS keyring)</span
+            >
+          {% else %}
+            —
+          {% endif %}
+        </dd>
+      </div>
+    </dl>
+  </section>
+
+  {# --------------------------------------------------------------
+     JUMP HOST (only if defined)
+     -------------------------------------------------------------- #}
+  {% if device.jump_host %}
+    <section
+      class="mt-4 rounded-lg border border-brand-line bg-brand-pane px-5 py-4"
+    >
+      <h3 class="text-xs uppercase tracking-wider text-slate-500">Jump host</h3>
+      <dl class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">
+        <div>
+          <dt class="text-xs text-slate-500">Mode</dt>
+          <dd class="mt-0.5 font-mono text-slate-100">
+            {{ device.jump_host.mode }}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-xs text-slate-500">Host</dt>
+          <dd class="mt-0.5 font-mono text-slate-100">
+            {{ device.jump_host.host }}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-xs text-slate-500">Port</dt>
+          <dd class="mt-0.5 font-mono text-slate-100">
+            {{ device.jump_host.port }}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-xs text-slate-500">Username</dt>
+          <dd class="mt-0.5 font-mono text-slate-100">
+            {{ device.jump_host.username }}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-xs text-slate-500">Key path</dt>
+          <dd class="mt-0.5 font-mono text-slate-100">
+            {{ device.jump_host.key_path or "—" }}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-xs text-slate-500">Password (keyring key)</dt>
+          <dd class="mt-0.5 font-mono text-slate-100">
+            {{ device.jump_host.password_var or "—" }}
+          </dd>
+        </div>
+        {% if device.jump_host.mode == "vmanage" %}
+          <div>
+            <dt class="text-xs text-slate-500">Edge SSH port</dt>
+            <dd class="mt-0.5 font-mono text-slate-100">
+              {{ device.jump_host.edge_port }}
+            </dd>
+          </div>
+          <div>
+            <dt class="text-xs text-slate-500">Shell command</dt>
+            <dd class="mt-0.5 font-mono text-slate-100">
+              {{ device.jump_host.shell_command }}
+            </dd>
+          </div>
+          <div>
+            <dt class="text-xs text-slate-500">Terminal setup</dt>
+            <dd class="mt-0.5 font-mono text-slate-100">
+              {{ device.jump_host.terminal_setup_command }}
+            </dd>
+          </div>
+        {% endif %}
+      </dl>
+    </section>
+  {% endif %}
+
+  {# --------------------------------------------------------------
+     TAGS / GROUPS
+     -------------------------------------------------------------- #}
+  <section class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-5 py-4">
+      <h3 class="text-xs uppercase tracking-wider text-slate-500">Tags</h3>
+      {% if device.tags %}
+        <div class="mt-3 flex flex-wrap gap-1">
+          {% for tag in device.tags %}
+            <span
+              class="rounded bg-brand-bg px-2 py-0.5 text-xs text-slate-300"
+              >{{ tag }}</span
+            >
+          {% endfor %}
+        </div>
+      {% else %}
+        <p class="mt-3 text-sm text-slate-500">No tags.</p>
+      {% endif %}
+    </div>
+
+    <div class="rounded-lg border border-brand-line bg-brand-pane px-5 py-4">
+      <h3 class="text-xs uppercase tracking-wider text-slate-500">Groups</h3>
+      {% if device.groups %}
+        <div class="mt-3 flex flex-wrap gap-1">
+          {% for name in device.groups %}
+            <span
+              class="rounded bg-brand-bg px-2 py-0.5 text-xs font-mono text-slate-300"
+              >{{ name }}</span
+            >
+          {% endfor %}
+        </div>
+      {% else %}
+        <p class="mt-3 text-sm text-slate-500">Not in any group.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  {# --------------------------------------------------------------
+     VARS (free-form)
+     -------------------------------------------------------------- #}
+  {% if device.vars %}
+    <section
+      class="mt-4 rounded-lg border border-brand-line bg-brand-pane px-5 py-4"
+    >
+      <h3 class="text-xs uppercase tracking-wider text-slate-500">Variables</h3>
+      <table class="mt-3 min-w-full divide-y divide-brand-line text-sm">
+        <thead>
+          <tr class="text-left text-xs uppercase tracking-wider text-slate-500">
+            <th class="pr-4 py-1 font-medium">Key</th>
+            <th class="py-1 font-medium">Value</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-brand-line/60">
+          {% for key, value in device.vars.items() %}
+            <tr>
+              <td class="pr-4 py-1 font-mono text-slate-300">{{ key }}</td>
+              <td class="py-1 font-mono text-slate-100 break-all">
+                {{ value }}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+  {% endif %}
+{% endblock %}

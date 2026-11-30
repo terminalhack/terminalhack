@@ -1,0 +1,73 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Distribution / packaging
+.Python
+build/
+dist/
+*.egg-info/
+*.egg
+wheels/
+.eggs/
+develop-eggs/
+parts/
+sdist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+# Test / coverage
+.coverage
+.coverage.*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.tox/
+coverage.xml
+*.cover
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# terminalhack runtime data
+# Logs are sensitive (may contain configs/credentials in output) - never commit by default.
+logs/
+sessions/
+*.log
+*.sqlite3
+*.db
+
+# User credentials & inventories: keep examples/ in repo, but exclude any local copies.
+inventory.local.yaml
+inventory.local.yml
+inventory.local.yaml.*.bak
+inventory.local.yml.*.bak
+secrets.yaml
+secrets.yml
+*.pem
+*.key
+!examples/**/*.yaml
+!examples/**/*.yml
+
+# OS junk
+Thumbs.db
+ehthumbs.db
+
+# Local media kept for YouTube uploads (not committed)
+youtube-upload/
+
+# Playwright MCP browser-automation debug output
+.playwright-mcp/

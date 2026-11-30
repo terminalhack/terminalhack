@@ -1,0 +1,66 @@
+{#
+  Token entry form for non-loopback deployments.
+
+  Notes
+  -----
+  * Extends ``base.html`` so the user gets the same chrome and the bind
+    info in the footer (which doubles as a "you've reached the right
+    server" check).
+  * The sidebar links remain visible and clickable, but every protected
+    route will bounce them right back here until the cookie is set.
+    That's intentional: the sidebar acts as a constant reminder of what
+    the GUI offers, even pre-auth.
+  * No CSRF token: the only thing this form does is set a cookie, and a
+    wrong submission has no side effect beyond re-rendering the page.
+#}{% extends "base.html" %}
+{% block content %}
+  <div class="mx-auto max-w-md py-16">
+    <div class="rounded-lg border border-brand-line bg-brand-pane p-6 shadow-lg">
+      <h2 class="text-lg font-semibold text-slate-100 mb-1">Sign in</h2>
+      <p class="text-sm text-slate-400 mb-6">
+        Paste the token printed by
+        <code class="font-mono text-brand-accent">terminalhack web</code>
+        when you started the server.
+      </p>
+
+      {% if error %}
+        <div
+          class="mb-4 rounded-md border border-brand-err/40 bg-brand-err/10 px-3 py-2 text-sm text-brand-err"
+          role="alert"
+        >
+          {{ error }}
+        </div>
+      {% endif %}
+
+      <form method="post" action="/auth/login" class="space-y-4">
+        <input type="hidden" name="next" value="{{ next }}" />
+        <div>
+          <label for="token" class="block text-xs uppercase tracking-wider text-slate-400 mb-1"
+            >Token</label
+          >
+          <input
+            id="token"
+            name="token"
+            type="password"
+            autocomplete="off"
+            autofocus
+            required
+            class="w-full rounded-md border border-brand-line bg-brand-bg px-3 py-2 font-mono text-sm text-slate-100 focus:border-brand-accent focus:outline-none focus:ring-1 focus:ring-brand-accent"
+          />
+        </div>
+        <button
+          type="submit"
+          class="w-full rounded-md bg-brand-accent px-3 py-2 text-sm font-medium text-brand-bg hover:bg-brand-accent/90 transition-colors"
+        >
+          Sign in
+        </button>
+      </form>
+
+      <p class="mt-6 text-xs text-slate-500">
+        The token is matched in constant time and only sent over the cookie
+        named <code class="font-mono">terminalhack_token</code>. Use HTTPS
+        if you bind to anything other than <code class="font-mono">127.0.0.1</code>.
+      </p>
+    </div>
+  </div>
+{% endblock %}

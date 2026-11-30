@@ -1,0 +1,667 @@
+{#
+  Structured inventory editor.
+  Provides a clean, tabbed, and simplified view for managing inventory defaults, groups, and devices.
+  Includes interactive edit prefill function to easily update existing devices and groups.
+#}{% extends "base.html" %}
+
+{% macro device_type_select(name, selected="") -%}
+  <select
+    name="{{ name }}"
+    class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+  >
+    <option value="">leave unchanged</option>
+    {% for dtype in device_types %}
+      <option value="{{ dtype }}" {% if selected == dtype %}selected{% endif %}>{{ dtype }}</option>
+    {% endfor %}
+  </select>
+{%- endmacro %}
+
+{% macro use_agent_select(name, selected="") -%}
+  <select
+    name="{{ name }}"
+    class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+  >
+    <option value="">leave unchanged</option>
+    <option value="true" {% if selected is sameas true %}selected{% endif %}>true</option>
+    <option value="false" {% if selected is sameas false %}selected{% endif %}>false</option>
+  </select>
+{%- endmacro %}
+
+{% macro jump_host_mode_select(name, selected="") -%}
+  <select
+    name="{{ name }}"
+    class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+  >
+    <option value="">leave unchanged</option>
+    {% for mode in jump_host_modes %}
+      <option value="{{ mode }}" {% if selected == mode %}selected{% endif %}>{{ mode }}</option>
+    {% endfor %}
+  </select>
+{%- endmacro %}
+
+{% macro text_input(name, label, value="", placeholder="", required=false, mono=false) -%}
+  <label class="flex flex-col gap-1 text-xs text-slate-400">
+    <span>{{ label }}</span>
+    <input
+      type="text"
+      name="{{ name }}"
+      {% if required %}required{% endif %}
+      value="{{ value or '' }}"
+      placeholder="{{ placeholder }}"
+      autocomplete="off"
+      spellcheck="false"
+      class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none {% if mono %}font-mono{% endif %}"
+    />
+  </label>
+{%- endmacro %}
+
+{% macro password_input(name, label, value="", placeholder="", required=false) -%}
+  <label class="flex flex-col gap-1 text-xs text-slate-400">
+    <span>{{ label }}</span>
+    <input
+      type="password"
+      name="{{ name }}"
+      {% if required %}required{% endif %}
+      value="{{ value or '' }}"
+      placeholder="{{ placeholder }}"
+      autocomplete="new-password"
+      spellcheck="false"
+      class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+    />
+  </label>
+{%- endmacro %}
+
+{% macro port_input(name, label, value="") -%}
+  <label class="flex flex-col gap-1 text-xs text-slate-400">
+    <span>{{ label }}</span>
+    <input
+      type="number"
+      name="{{ name }}"
+      min="1"
+      max="65535"
+      value="{{ value or '' }}"
+      placeholder="22"
+      class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+    />
+  </label>
+{%- endmacro %}
+
+{% macro auth_fields(prefix, auth={}) -%}
+  <div class="space-y-3">
+    <div class="bg-brand-bg/40 rounded-lg p-3 border border-brand-line/50">
+      {{ password_input(prefix ~ "_password", "Plaintext password (direct/dangerous)", auth.password, "router-secret") }}
+    </div>
+
+    <details class="group rounded-md border border-brand-line bg-brand-bg/10">
+      <summary class="cursor-pointer px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 select-none">
+        <span class="group-open:hidden">▶</span><span class="hidden group-open:inline">▼</span> Advanced Auth Settings (Key, SSH Agent, Keyring)
+      </summary>
+      <div class="grid gap-3 p-3 border-t border-brand-line md:grid-cols-2">
+        <label class="flex flex-col gap-1 text-xs text-slate-400">
+          <span>Use SSH agent</span>
+          {{ use_agent_select(prefix ~ "_use_agent", auth.use_agent) }}
+        </label>
+        {{ text_input(prefix ~ "_key_path", "Key path", auth.key_path, "~/.ssh/id_ed25519", mono=true) }}
+        {{ text_input(prefix ~ "_password_var", "Password keyring identifier", auth.password_var, "EDGE_ROUTER_PWD", mono=true) }}
+        {{ text_input(prefix ~ "_enable_password_var", "Enable keyring identifier", auth.enable_password_var, "EDGE_ENABLE", mono=true) }}
+      </div>
+    </details>
+  </div>
+{%- endmacro %}
+
+{% macro jump_host_fields(prefix, jump_host={}) -%}
+  <details class="group rounded-lg border border-brand-line bg-brand-bg/10" {% if jump_host.host %}open{% endif %}>
+    <summary class="cursor-pointer px-4 py-3 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300 select-none">
+      <span class="group-open:hidden">▶</span><span class="hidden group-open:inline">▼</span> Jump Host / Bastion Settings {% if jump_host.host %}(Configured){% endif %}
+    </summary>
+    <div class="grid gap-3 p-4 border-t border-brand-line md:grid-cols-2">
+      {{ text_input(prefix ~ "_host", "Jump host", jump_host.host, "bastion.example.com", mono=true) }}
+      {{ port_input(prefix ~ "_port", "Jump port", jump_host.port) }}
+      {{ text_input(prefix ~ "_username", "Jump username", jump_host.username, "jump-user", mono=true) }}
+      <label class="flex flex-col gap-1 text-xs text-slate-400">
+        <span>Jump mode</span>
+        {{ jump_host_mode_select(prefix ~ "_mode", jump_host.mode) }}
+      </label>
+      {{ text_input(prefix ~ "_key_path", "Jump key path", jump_host.key_path, "~/.ssh/id_ed25519", mono=true) }}
+      {{ text_input(prefix ~ "_password_var", "Jump password keyring identifier", jump_host.password_var, "JUMP_HOST_PWD", mono=true) }}
+      {{ password_input(prefix ~ "_password", "Jump plaintext password (dangerous)", jump_host.password, "jump-secret") }}
+      {{ port_input(prefix ~ "_edge_port", "vManage edge SSH port", jump_host.edge_port) }}
+      {{ text_input(prefix ~ "_shell_command", "vManage shell command", jump_host.shell_command, "shell", mono=true) }}
+      {{ text_input(prefix ~ "_terminal_setup_command", "vManage terminal setup command", jump_host.terminal_setup_command, "terminal length 0", mono=true) }}
+    </div>
+  </details>
+{%- endmacro %}
+
+{% block content %}
+  {% if flash %}
+    {%- set flash_css = 'ok' if flash.level == 'ok' else 'err' -%}
+    <div
+      role="status"
+      class="mb-4 rounded-lg border px-4 py-3 text-sm transition-opacity duration-300
+             {% if flash_css == 'ok' %}
+               border-brand-ok/30 bg-brand-ok/10 text-brand-ok
+             {% else %}
+               border-brand-err/30 bg-brand-err/10 text-brand-err
+             {% endif %}"
+    >
+      {{ flash.message }}
+    </div>
+  {% endif %}
+
+  <!-- Top Info Section -->
+  <section class="rounded-lg border border-brand-line bg-brand-pane px-4 py-3 mb-6 flex flex-wrap items-center justify-between gap-3 shadow-md">
+    <div class="min-w-0">
+      <div class="flex items-center gap-2">
+        <span class="text-xs font-semibold px-2 py-0.5 rounded bg-brand-accent/15 text-brand-accent uppercase tracking-wider">Editing inventory</span>
+        <span class="font-mono text-xs text-slate-300 break-all">{{ inventory_path }}</span>
+      </div>
+    </div>
+    <a href="/inventory" class="text-sm font-medium text-brand-accent hover:text-brand-accent/80 transition-colors flex items-center gap-1">
+      ← Back to inventory
+    </a>
+  </section>
+
+  <!-- Tab Navigation -->
+  <div class="mb-6 flex border-b border-brand-line gap-2 overflow-x-auto select-none">
+    <button onclick="switchTab('devices')" id="tab-btn-devices" class="tab-btn border-b-2 px-4 py-2.5 text-sm font-semibold transition-all border-brand-accent text-brand-accent flex items-center gap-2 whitespace-nowrap">
+      <span>🖥</span> Devices
+    </button>
+    <button onclick="switchTab('groups')" id="tab-btn-groups" class="tab-btn border-b-2 px-4 py-2.5 text-sm font-semibold transition-all border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2 whitespace-nowrap">
+      <span>📁</span> Groups
+    </button>
+    <button onclick="switchTab('defaults')" id="tab-btn-defaults" class="tab-btn border-b-2 px-4 py-2.5 text-sm font-semibold transition-all border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2 whitespace-nowrap">
+      <span>⚙</span> Defaults
+    </button>
+    <button onclick="switchTab('yaml')" id="tab-btn-yaml" class="tab-btn border-b-2 px-4 py-2.5 text-sm font-semibold transition-all border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2 whitespace-nowrap">
+      <span>📄</span> YAML Import/Export
+    </button>
+  </div>
+
+  <!-- Devices Tab Content -->
+  <div id="tab-content-devices" class="tab-content space-y-6">
+    <section id="device-form-card" class="rounded-lg border border-brand-line bg-brand-pane p-5 shadow-lg">
+      <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 border-b border-brand-line pb-2 mb-4 flex items-center gap-2">
+        <span>✏️</span> Create or update device
+      </h2>
+      <form
+        class="space-y-5"
+        hx-post="/inventory/devices"
+        hx-target="body"
+        hx-swap="outerHTML"
+        action="/inventory/devices"
+        method="post"
+        autocomplete="off"
+      >
+        <div class="grid gap-4 sm:grid-cols-2 md:grid-cols-3">
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>Group</span>
+            <select
+              name="group"
+              required
+              class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 focus:border-brand-accent focus:outline-none"
+            >
+              {% for group in groups %}
+                <option value="{{ group.name }}">{{ group.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          {{ text_input("name", "Device name", "", "edge-r1", required=true, mono=true) }}
+          {{ text_input("host", "Host", "", "192.0.2.10", mono=true) }}
+          {{ port_input("port", "Port", "") }}
+          {{ text_input("username", "Username override", "", "admin", mono=true) }}
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>Device type</span>
+            {{ device_type_select("device_type") }}
+          </label>
+          <div class="sm:col-span-2 md:col-span-3">
+            {{ text_input("tags", "Tags CSV", "", "router,tokyo,critical", mono=true) }}
+          </div>
+        </div>
+
+        <label class="flex flex-col gap-1 text-xs text-slate-400">
+          <span>Variables (one key=value per line)</span>
+          <textarea
+            name="vars_text"
+            rows="2"
+            placeholder="backup_window=02:00-04:00"
+            class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+          ></textarea>
+        </label>
+
+        <div class="space-y-4">
+          <div>
+            <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Authentication Settings</h3>
+            {{ auth_fields("auth") }}
+          </div>
+          <div>
+            {{ jump_host_fields("jump_host") }}
+          </div>
+        </div>
+
+        <div class="pt-2">
+          <button
+            type="submit"
+            class="rounded-md bg-brand-accent px-5 py-2.5 text-sm font-semibold text-brand-bg hover:bg-brand-accent/90 transition-all shadow-md active:scale-95"
+          >
+            Save device
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Raw devices viewer -->
+    <section class="rounded-lg border border-brand-line bg-brand-pane p-5 shadow-lg">
+      <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 border-b border-brand-line pb-2 mb-4">
+        Current raw device entries
+      </h2>
+      <div class="space-y-3">
+        {% for group in devices_by_group %}
+          <details class="group rounded-lg border border-brand-line bg-brand-bg/20 px-4 py-3" open>
+            <summary class="cursor-pointer font-mono text-sm text-slate-100 select-none flex items-center justify-between">
+              <span><span class="group-open:hidden">▶</span><span class="hidden group-open:inline">▼</span> {{ group.name }}</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-brand-line text-slate-400 font-sans">{{ group.devices|length }} devices</span>
+            </summary>
+            {% if group.devices %}
+              <div class="mt-3 overflow-hidden rounded border border-brand-line bg-brand-bg/40">
+                <table class="min-w-full divide-y divide-brand-line text-sm">
+                  <thead class="bg-brand-bg/80">
+                    <tr class="text-left text-xs uppercase tracking-wider text-slate-500">
+                      <th class="px-3 py-2 font-medium">Name</th>
+                      <th class="px-3 py-2 font-medium">Host</th>
+                      <th class="px-3 py-2 font-medium">Type</th>
+                      <th class="px-3 py-2 font-medium">Tags</th>
+                      <th class="px-3 py-2 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-brand-line/60">
+                    {% for device in group.devices %}
+                      <tr class="hover:bg-brand-line/20">
+                        <td class="px-3 py-2 font-mono text-brand-accent">{{ device.name }}</td>
+                        <td class="px-3 py-2 font-mono text-slate-300">{{ device.host }}</td>
+                        <td class="px-3 py-2 text-slate-400">{{ device.device_type or "inherit" }}</td>
+                        <td class="px-3 py-2 text-slate-400">{{ (device.tags or [])|join(", ") }}</td>
+                        <td class="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onclick="prefillDevice(this)"
+                            data-device='{{ device | tojson }}'
+                            data-group='{{ group.name }}'
+                            class="text-xs font-semibold text-brand-accent bg-brand-accent/10 px-2.5 py-1 rounded hover:bg-brand-accent/20 transition-all active:scale-95"
+                          >
+                            ✏️ Edit
+                          </button>
+                        </td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            {% else %}
+              <p class="mt-2 text-xs text-slate-500">No direct device entries.</p>
+            {% endif %}
+          </details>
+        {% endfor %}
+      </div>
+    </section>
+  </div>
+
+  <!-- Groups Tab Content -->
+  <div id="tab-content-groups" class="tab-content hidden space-y-6">
+    <section id="group-form-card" class="rounded-lg border border-brand-line bg-brand-pane p-5 shadow-lg">
+      <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 border-b border-brand-line pb-2 mb-4 flex items-center gap-2">
+        <span>✏️</span> Create or update group
+      </h2>
+      <p class="text-xs text-slate-500 mb-4">
+        Existing device entries in the group are preserved. Optional blank fields are left unchanged.
+      </p>
+      <form
+        class="space-y-5"
+        hx-post="/inventory/groups"
+        hx-target="body"
+        hx-swap="outerHTML"
+        action="/inventory/groups"
+        method="post"
+        autocomplete="off"
+      >
+        <div class="grid gap-4 sm:grid-cols-2 md:grid-cols-3">
+          {{ text_input("name", "Group name", "", "edge-routers", required=true, mono=true) }}
+          {{ text_input("children", "Children CSV", "", "app-servers,edge-routers", mono=true) }}
+          {{ port_input("port", "Default port override", "") }}
+          {{ text_input("username", "Username override", "", "admin", mono=true) }}
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>Device type override</span>
+            {{ device_type_select("device_type") }}
+          </label>
+        </div>
+
+        <label class="flex flex-col gap-1 text-xs text-slate-400">
+          <span>Vars (one key=value per line)</span>
+          <textarea
+            name="vars_text"
+            rows="2"
+            placeholder="env=production&#10;site=tokyo"
+            class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-600 focus:border-brand-accent focus:outline-none"
+          ></textarea>
+        </label>
+
+        <div class="space-y-4">
+          <div>
+            <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Authentication Settings</h3>
+            {{ auth_fields("auth") }}
+          </div>
+          <div>
+            {{ jump_host_fields("jump_host") }}
+          </div>
+        </div>
+
+        <div class="pt-2">
+          <button
+            type="submit"
+            class="rounded-md bg-brand-accent px-5 py-2.5 text-sm font-semibold text-brand-bg hover:bg-brand-accent/90 transition-all shadow-md active:scale-95"
+          >
+            Save group
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Raw groups viewer -->
+    <section class="rounded-lg border border-brand-line bg-brand-pane p-5 shadow-lg">
+      <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 border-b border-brand-line pb-2 mb-4">
+        Current raw groups
+      </h2>
+      <div class="grid gap-3 sm:grid-cols-2">
+        {% for group in groups %}
+          <div class="rounded-lg border border-brand-line bg-brand-bg/20 px-4 py-3 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <div class="font-mono text-sm text-slate-100 font-semibold">{{ group.name }}</div>
+                <span class="text-xs px-2 py-0.5 rounded bg-brand-line text-slate-400">{{ group.device_count }} device{{ "" if group.device_count == 1 else "s" }}</span>
+              </div>
+              {% if group.children %}
+                <div class="mt-2 text-xs text-slate-500">
+                  children:
+                  <span class="font-mono text-slate-300">{{ group.children|join(", ") }}</span>
+                </div>
+              {% endif %}
+              {% if group.vars %}
+                <pre class="mt-2 overflow-auto rounded bg-brand-bg/40 p-2 text-xs text-slate-300 font-mono">{{ group.vars }}</pre>
+              {% endif %}
+            </div>
+            <div class="mt-3 pt-2 border-t border-brand-line/50 flex justify-end">
+              <button
+                type="button"
+                onclick="prefillGroup(this)"
+                data-group='{{ group | tojson }}'
+                class="text-xs font-semibold text-brand-accent bg-brand-accent/10 px-2.5 py-1 rounded hover:bg-brand-accent/20 transition-all active:scale-95"
+              >
+                ✏️ Edit Group
+              </button>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+  </div>
+
+  <!-- Defaults Tab Content -->
+  <div id="tab-content-defaults" class="tab-content hidden space-y-6">
+    <section class="rounded-lg border border-brand-line bg-brand-pane p-5 shadow-lg">
+      <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 border-b border-brand-line pb-2 mb-4 flex items-center gap-2">
+        <span>✏️</span> Defaults
+      </h2>
+      <form
+        class="space-y-5"
+        hx-post="/inventory/defaults"
+        hx-target="body"
+        hx-swap="outerHTML"
+        action="/inventory/defaults"
+        method="post"
+        autocomplete="off"
+      >
+        <div class="grid gap-4 sm:grid-cols-3">
+          {{ port_input("port", "Port", defaults.port) }}
+          {{ text_input("username", "Username", defaults.username, "admin", mono=true) }}
+          <label class="flex flex-col gap-1 text-xs text-slate-400">
+            <span>Device type</span>
+            {{ device_type_select("device_type", defaults.device_type) }}
+          </label>
+        </div>
+
+        <div class="space-y-4">
+          <div>
+            <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Authentication Settings</h3>
+            {{ auth_fields("auth", defaults.auth or {}) }}
+          </div>
+          <div>
+            {{ jump_host_fields("jump_host", defaults.jump_host or {}) }}
+          </div>
+        </div>
+
+        <div class="pt-2">
+          <button
+            type="submit"
+            class="rounded-md bg-brand-accent px-5 py-2.5 text-sm font-semibold text-brand-bg hover:bg-brand-accent/90 transition-all shadow-md active:scale-95"
+          >
+            Save defaults
+          </button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <!-- YAML Tab Content -->
+  <div id="tab-content-yaml" class="tab-content hidden space-y-6">
+    <section class="rounded-lg border border-brand-line bg-brand-pane p-5 shadow-lg">
+      <div class="grid gap-6 md:grid-cols-2">
+        <div>
+          <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 border-b border-brand-line pb-2 mb-3">
+            Export YAML
+          </h2>
+          <p class="text-xs text-slate-500 mb-4 leading-relaxed">
+            Download the current inventory file exactly as it is stored on disk.
+          </p>
+          <a
+            href="/inventory/export"
+            class="inline-flex rounded-md bg-brand-accent px-4 py-2.5 text-sm font-semibold text-brand-bg hover:bg-brand-accent/90 transition-all shadow-md active:scale-95"
+          >
+            Download YAML
+          </a>
+        </div>
+
+        <div>
+          <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300 border-b border-brand-line pb-2 mb-3">
+            Import YAML
+          </h2>
+          <p class="text-xs text-slate-500 mb-4 leading-relaxed">
+            Upload a <code class="font-mono text-slate-400">.yaml</code> or <code class="font-mono text-slate-400">.yml</code> file. On success, the current inventory is backed up before replace.
+          </p>
+          <form
+            class="flex flex-col gap-3 sm:flex-row sm:items-end"
+            action="/inventory/import"
+            method="post"
+            enctype="multipart/form-data"
+          >
+            <label class="flex flex-1 flex-col gap-1 text-xs text-slate-400">
+              <span>YAML file</span>
+              <input
+                type="file"
+                name="file"
+                accept=".yaml,.yml,application/x-yaml,text/yaml,text/plain"
+                required
+                class="rounded-md border border-brand-line bg-brand-bg px-3 py-2 text-sm text-slate-100 file:mr-3 file:rounded file:border-0 file:bg-brand-line file:px-3 file:py-1 file:text-xs file:text-slate-200"
+              />
+            </label>
+            <button
+              type="submit"
+              class="rounded-md border border-brand-warn/40 bg-brand-warn/10 px-4 py-2.5 text-sm font-semibold text-brand-warn hover:bg-brand-warn/20 transition-colors whitespace-nowrap active:scale-95"
+            >
+              Import YAML
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  function switchTab(tabId) {
+    // Hide all tab contents
+    document.querySelectorAll('.tab-content').forEach(el => {
+      el.classList.add('hidden');
+    });
+    // Remove active styles from all tab buttons
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.classList.remove('border-brand-accent', 'text-brand-accent');
+      btn.classList.add('border-transparent', 'text-slate-400');
+    });
+
+    // Show selected tab content
+    const activeContent = document.getElementById('tab-content-' + tabId);
+    if (activeContent) {
+      activeContent.classList.remove('hidden');
+    }
+    // Add active styles to selected tab button
+    const activeBtn = document.getElementById('tab-btn-' + tabId);
+    if (activeBtn) {
+      activeBtn.classList.remove('border-transparent', 'text-slate-400');
+      activeBtn.classList.add('border-brand-accent', 'text-brand-accent');
+    }
+
+    // Set URL hash without scrolling
+    history.replaceState(null, null, '#' + tabId);
+  }
+
+  // Restore tab from URL hash if present on load
+  document.addEventListener('DOMContentLoaded', () => {
+    const hash = window.location.hash.replace('#', '');
+    if (hash && ['devices', 'groups', 'defaults', 'yaml'].includes(hash)) {
+      switchTab(hash);
+    }
+  });
+
+  // Prefill device form helper
+  function prefillDevice(btn) {
+    const dev = JSON.parse(btn.getAttribute('data-device'));
+    const groupName = btn.getAttribute('data-group');
+
+    const form = document.querySelector('form[action="/inventory/devices"]');
+    if (!form) return;
+
+    // Prefill main device fields
+    form.querySelector('[name="group"]').value = groupName || "";
+    form.querySelector('[name="name"]').value = dev.name || "";
+    form.querySelector('[name="host"]').value = dev.host || "";
+    form.querySelector('[name="port"]').value = dev.port || "";
+    form.querySelector('[name="username"]').value = dev.username || "";
+    form.querySelector('[name="device_type"]').value = dev.device_type || "";
+    form.querySelector('[name="tags"]').value = Array.isArray(dev.tags) ? dev.tags.join(', ') : (dev.tags || "");
+
+    // Vars serialization (key=value format)
+    let varsText = "";
+    if (dev.vars && typeof dev.vars === 'object') {
+      varsText = Object.entries(dev.vars).map(([k, v]) => `${k}=${v}`).join('\n');
+    }
+    form.querySelector('[name="vars_text"]').value = varsText;
+
+    // Prefill Auth fields
+    const auth = dev.auth || {};
+    form.querySelector('[name="auth_use_agent"]').value = auth.use_agent !== undefined ? String(auth.use_agent) : "";
+    form.querySelector('[name="auth_key_path"]').value = auth.key_path || "";
+    form.querySelector('[name="auth_password_var"]').value = auth.password_var || "";
+    form.querySelector('[name="auth_password"]').value = auth.password || "";
+    form.querySelector('[name="auth_enable_password_var"]').value = auth.enable_password_var || "";
+
+    // Prefill Jump Host fields
+    const jh = dev.jump_host || {};
+    form.querySelector('[name="jump_host_host"]').value = jh.host || "";
+    form.querySelector('[name="jump_host_port"]').value = jh.port || "";
+    form.querySelector('[name="jump_host_username"]').value = jh.username || "";
+    form.querySelector('[name="jump_host_mode"]').value = jh.mode || "";
+    form.querySelector('[name="jump_host_key_path"]').value = jh.key_path || "";
+    form.querySelector('[name="jump_host_password_var"]').value = jh.password_var || "";
+    form.querySelector('[name="jump_host_password"]').value = jh.password || "";
+    form.querySelector('[name="jump_host_edge_port"]').value = jh.edge_port || "";
+    form.querySelector('[name="jump_host_shell_command"]').value = jh.shell_command || "";
+    form.querySelector('[name="jump_host_terminal_setup_command"]').value = jh.terminal_setup_command || "";
+
+    // Toggle details panels based on values
+    form.querySelectorAll('details').forEach(det => {
+      if (det.textContent.includes('Jump Host / Bastion')) {
+        det.open = !!jh.host;
+      } else if (det.textContent.includes('Advanced Auth')) {
+        det.open = !!(auth.key_path || auth.password_var || auth.enable_password_var);
+      }
+    });
+
+    // Scroll to the editing form nicely
+    document.getElementById('device-form-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    // Focus and highlight name input
+    const nameInput = form.querySelector('[name="name"]');
+    nameInput.focus();
+    nameInput.classList.add('ring-2', 'ring-brand-accent');
+    setTimeout(() => nameInput.classList.remove('ring-2', 'ring-brand-accent'), 1000);
+  }
+
+  // Prefill group form helper
+  function prefillGroup(btn) {
+    const group = JSON.parse(btn.getAttribute('data-group'));
+
+    const form = document.querySelector('form[action="/inventory/groups"]');
+    if (!form) return;
+
+    // Prefill main group fields
+    form.querySelector('[name="name"]').value = group.name || "";
+    form.querySelector('[name="children"]').value = Array.isArray(group.children) ? group.children.join(', ') : (group.children || "");
+
+    // Vars serialization (key=value format)
+    let varsText = "";
+    if (group.vars && typeof group.vars === 'object') {
+      varsText = Object.entries(group.vars).map(([k, v]) => `${k}=${v}`).join('\n');
+    }
+    form.querySelector('[name="vars_text"]').value = varsText;
+
+    // Prefill Auth fields
+    const auth = group.auth || {};
+    form.querySelector('[name="auth_use_agent"]').value = auth.use_agent !== undefined ? String(auth.use_agent) : "";
+    form.querySelector('[name="auth_key_path"]').value = auth.key_path || "";
+    form.querySelector('[name="auth_password_var"]').value = auth.password_var || "";
+    form.querySelector('[name="auth_password"]').value = auth.password || "";
+    form.querySelector('[name="auth_enable_password_var"]').value = auth.enable_password_var || "";
+
+    // Prefill Jump Host fields
+    const jh = group.jump_host || {};
+    form.querySelector('[name="jump_host_host"]').value = jh.host || "";
+    form.querySelector('[name="jump_host_port"]').value = jh.port || "";
+    form.querySelector('[name="jump_host_username"]').value = jh.username || "";
+    form.querySelector('[name="jump_host_mode"]').value = jh.mode || "";
+    form.querySelector('[name="jump_host_key_path"]').value = jh.key_path || "";
+    form.querySelector('[name="jump_host_password_var"]').value = jh.password_var || "";
+    form.querySelector('[name="jump_host_password"]').value = jh.password || "";
+    form.querySelector('[name="jump_host_edge_port"]').value = jh.edge_port || "";
+    form.querySelector('[name="jump_host_shell_command"]').value = jh.shell_command || "";
+    form.querySelector('[name="jump_host_terminal_setup_command"]').value = jh.terminal_setup_command || "";
+
+    // Toggle details panels based on values
+    form.querySelectorAll('details').forEach(det => {
+      if (det.textContent.includes('Jump Host / Bastion')) {
+        det.open = !!jh.host;
+      } else if (det.textContent.includes('Advanced Auth')) {
+        det.open = !!(auth.key_path || auth.password_var || auth.enable_password_var);
+      }
+    });
+
+    // Scroll to the editing form nicely
+    document.getElementById('group-form-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    // Focus and highlight name input
+    const nameInput = form.querySelector('[name="name"]');
+    nameInput.focus();
+    nameInput.classList.add('ring-2', 'ring-brand-accent');
+    setTimeout(() => nameInput.classList.remove('ring-2', 'ring-brand-accent'), 1000);
+  }
+</script>
+{% endblock %}
