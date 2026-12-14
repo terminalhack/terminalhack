@@ -7,7 +7,7 @@
 
 ![ダッシュボード](docs/images/dashboard.png)
 
-> このリポジトリは **無料版（Free）** です。AI エージェントに機器の調査を任せる機能は、有料アドオンの **TerminalHack Pro** にあります（[Pro でできること](#pro-でできること)）。
+> このリポジトリは **無料版（Free）** です。AI エージェントに機器の調査を任せる機能は、有料アドオンの **TerminalHack Pro** にあります（[Pro でできること](#pro-でできること)、[購入ページ](https://terminalhack-store.netlify.app)）。
 
 ---
 
@@ -156,6 +156,8 @@ thk web
 - **どの画面からでも AI に相談**：画面右下の「AIに相談」から、いま見ている画面について聞けます。
 
 Pro を入れると、この無料版の画面とコマンドに上の機能が加わります（`thk mcp`、`thk board`、`thk publish`、画面の Board / AI / GitHub）。購入後、Pro の非公開リポジトリに GitHub アカウントを招待します。
+
+**👉 購入ページ：[https://terminalhack-store.netlify.app](https://terminalhack-store.netlify.app)**（個人ライセンス・買い切り）
 
 ---
 
